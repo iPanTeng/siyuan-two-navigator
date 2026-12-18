@@ -1,10 +1,9 @@
-const {notebookColor}=require('./notebook-color')
 const {planHierarchy}=require('./hierarchy')
 const {keySelection}=require('./hotkeys')
 const {bindRowDrag}=require('./drag')
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=require('./preferences')
 const {moveIndex}=require('./moves')
-const {navigatorIcon,visiblePins}=require('./native-display')
+const {treeIcon,visiblePins}=require('./native-display')
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=require('./tree')
 const {bindShortcutDrag}=require('./shortcuts')
 const {describeTarget}=require('./folders')
@@ -187,7 +186,11 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
       actions.treeMenu(ids,find,x,y,kind,false,current)
       return
     }
-    const items=actions.commands(ids,commonBook(ids,find),kind)
+    const expected=ids.map(id=>{
+      const r=describeTarget(id,find)
+      return {id,notebookId:r.book,path:r.path,title:r.title,placement:r.placement,depthLimit:r.depthLimit}
+    })
+    const items=actions.commands(ids,commonBook(ids,find),kind,{expected})
     actions.menu(items.map(item=>typeof item?.click!=='function'?item:{...item,click:()=>{
       if(current())return item.click()
       actions.notify?.('菜单目标已变化，请重新选择。')
@@ -283,6 +286,7 @@ function mount(root,rows,actions={}){
   const firstDir=()=>rows.find(row=>row.kind==='book'&&row.id===actions.currentBook)?.id
     ??rows.find(row=>row.kind==='note'||row.kind==='folder')?.parentId??rows[0]?.id
   const icons={
+    notebookMenu:'M12 4v.4m0 7.4v.4m0 7.4v.4',
     mode:'M3 3h6v5H3zM6 8v11h7M6 12h7M13 9h8v5h-8zM13 17h8v5h-8z',
     palette:'M12 3a9 9 0 100 18c1.5 0 2-1.5 1.2-2.6-1.4-2 .2-3.4 1.8-3.4h2c3 0 4-2 4-4 0-4-4-8-9-8ZM7 12h.5M9 8h.5M14 7h.5M17 10h.5',
     search:'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
@@ -307,21 +311,11 @@ function mount(root,rows,actions={}){
     ?'<svg class="native-icon" aria-hidden="true"><use href="#'+nativeIcons[name]+'"></use></svg>'
     :name==='locate'
     ?'<svg aria-hidden="true"><use href="#iconFocus"></use></svg>'
+    :name==='notebookMenu'?'<svg aria-hidden="true" viewBox="0 0 24 24"><path style="stroke-width:4" d="'+icons[name]+'"/></svg>'
     :'<svg aria-hidden="true" class="'+cls+'" viewBox="0 0 24 24"><path d="'+icons[name]+'"/></svg>'
   const safe=str=>String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
   const button=(name,label,act,id='')=>'<button title="'+label+'" aria-label="'+label+'" data-act="'+act+'" data-id="'+safe(id)+'">'+svg(name)+'</button>'
   const $=q=>root.querySelector(q)
-  // Only the directory projection uses notebook roots as branches.
-  // Remember the last root while rendering its descendants, never document IDs.
-  let lastBook, lastColor
-  function branchColor(book){
-    if(!book)return '#667060'
-    if(book!==lastBook){
-      lastBook=book
-      lastColor=notebookColor(book)
-    }
-    return lastColor
-  }
   const initial=()=>live?{dir:firstDir(),open:null,full:false,expanded:new Set(),hidden:'',ratio:.49,end:1}:({dir:'travel',open:'packing',expanded:new Set(['life','travel']),hidden:'',full:false,ratio:Math.min(.265,Math.max(.20,245/root.clientWidth)),end:Math.min(.53,Math.max(.40,490/root.clientWidth))})
   let s=initial()
   const selected=new Set()
@@ -421,9 +415,12 @@ function mount(root,rows,actions={}){
     const row=find(id)
     return row?documentLocation(row,find,'  /  ').label:''
   }
-  function iconFor(row,fallback){
-    const icon=live&&navigatorIcon(row.icon)
-    if(!icon)return fallback
+  function iconFor(row){
+    const icon=treeIcon(row,live?window.siyuan:null)
+    const fallback=live&&document.getElementById(icon.symbol)
+      ?'<svg aria-hidden="true" class="native-icon tree-icon"><use href="#'+icon.symbol+'"></use></svg>'
+      :svg(row.kind==='book'||row.hasSubDocs?'folder':'doc','tree-icon')
+    if(!icon.src&&!icon.text)return fallback
     if(icon.text)return '<span class="sy-emoji" aria-hidden="true">'+safe(icon.text)+'</span>'
     return '<span class="sy-image" aria-hidden="true"><img alt="" draggable="false" loading="lazy" src="'+safe(icon.src)+'">'+fallback+'</span>'
   }
@@ -501,7 +498,7 @@ function mount(root,rows,actions={}){
       const row=find(id),ok=row&&row.kind!=='book'
       const style=ok&&actions.style?.(row)||{}
       const label=ok?row.title:'暂不可用'
-      const icon=ok?iconFor(row,svg(row.kind==='folder'?'folder':'doc')):'?'
+      const icon=ok?iconFor(row):'?'
       const title=ok?path(id):'笔记本已关闭或文档已失效 · '+id
       return '<div class="shortcut-row" data-key="'+safe(id)+'" style="--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'">'+
         '<button data-act="jump" data-id="'+safe(id)+'" title="'+safe(title)+'">'+icon+'<span>'+safe(label)+'</span></button>'+
@@ -533,8 +530,8 @@ function mount(root,rows,actions={}){
   }
   function drawRow(r,isDir){
     const on=r.id===(isDir?s.dir:s.open)
-    const c=isDir?branchColor(r.branch):'#667060'
-    const name=isDir?safe(r.title):markedTitle(r.title,query,safe)
+    const name=(r.placement==='invalid'?'⚠ 标记异常 · ':'')+
+      (isDir?safe(r.title):markedTitle(r.title,query,safe))
     const style=actions.style?.(r)||{}
     const quick=(act,title,text)=>'<button class="quick" data-act="'+act+'" title="'+title+'" aria-label="'+title+'" data-id="'+safe(r.id)+'">'+text+'</button>'
     const tools=live&&!marking?((prefs.options.showMore?quick('more','更多操作','⋮'):'')+
@@ -542,9 +539,8 @@ function mount(root,rows,actions={}){
     const count=isDir&&r.count?'<small>'+r.count+'</small>':''
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
-    const fallback=!isDir?'':r.depth===0?'<b class="book"></b>':r.depth>3?'<b class="dot"></b>':svg('folder',r.depth===1?'solid':'')
-    const icon=iconFor(r,fallback)
-    return '<div class="level" style="--depth:'+r.depth+';--branch:'+c+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
+    const icon=iconFor(r)
+    return '<div class="level" style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
     '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(path(r.id))+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   const visibleIds=new Map()
@@ -639,6 +635,7 @@ function mount(root,rows,actions={}){
         ?(s.hidden?button('pane','恢复双栏','dual'):button('pane','收起目录','hide','left'))
         :(s.hidden?button('left','返回目录','back'):svg('folder'))
       $(q+' header').innerHTML=lead+'<strong title="'+title+'">'+title+'</strong>'+tools+branch+fold+
+        (nav&&!marking&&actions.notebookMenu?button('notebookMenu','更多','notebook-menu'):'')+
         (nav||s.hidden?'':button('pane','收起笔记列表','hide','right'))
       if(!nav&&live)$('.list [data-act=native-sort]')?.classList.toggle('changed',prefs.options.sort!=='native')
       if(!nav&&!live){
@@ -863,12 +860,18 @@ function mount(root,rows,actions={}){
       return
     }
     if(act==='retry-pins'){actions.refreshPins?.();return}
+    if(act==='notebook-menu'&&!marking){
+      e.stopPropagation()
+      const {left,bottom}=target.getBoundingClientRect()
+      actions.notebookMenu(left,bottom)
+      return
+    }
     if(act==='mode'||act==='more'||act==='add'){
       e.stopPropagation()
       const {left,bottom}=target.getBoundingClientRect()
       if(act==='add'&&e.detail>1)return
       if(act==='mode')actions.modeMenu([
-        ['normal','正常模式','iconTwoNavigator'],['folder','文件夹模式','iconFolder'],['mark','标记模式','iconEdit']
+        ['normal','正常模式','iconTwoNavigator'],['folder','文件夹模式','iconFolder'],['mark','标记文件夹','iconEdit']
       ].map(([key,label,icon])=>({label,icon,checked:key===(marking?'mark':browseMode),
         click:()=>mode(marking&&key==='mark'?'exit':key)})),left,bottom)
       else if(act==='more')menu(id,left,bottom,true)
@@ -1248,9 +1251,11 @@ function mount(root,rows,actions={}){
   }
   dispose.navigationRevision=revision
   dispose.find=find
+  dispose.engaged=gesturing
   dispose.repaint=draw
   dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
   dispose.reveal=reveal
+  dispose.currentItem=()=>!browsing&&find(s.open)?.kind==='note'?s.open:s.dir
   dispose.update=update
   dispose.reorder=reorder
   dispose.followMove=(plan,restoreFocus=false)=>{

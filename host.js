@@ -1,16 +1,16 @@
 const {moveIndex}=require('./moves')
-const {folderKey,markerKind,verifyFolderAttrs}=require('./document-tree')
+const {folderKey,readPlacement,displayPlacement,placementOf,projectPlacement,matchesPlacement,verifyFolderAttrs}=require('./document-tree')
 // The request adapter returns only response.data. No write endpoints are used.
 function matchesOldPath(hints,id,indexed,live,now){
   const hint=hints?.get(id)
   return !!live&&hint?.book===live.book&&hint.path===live.path&&
     hint.old.some(x=>x.path===indexed.path&&x.book===indexed.book&&x.expires>now)
 }
-function createHost(request,openById,history){
+function createHost(request,openById,history,getDepth=()=>0,onBooks){
   const check=signal=>signal?.throwIfAborted()
   const validId=id=>typeof id==='string'&&/^[a-z0-9-]+$/.test(id)
-  async function folderIds(signal,scope){
-    const ids=new Set()
+  async function placementIndex(signal,scope){
+    const ids=new Map()
     if(scope&&![...scope].every(validId))throw Error('文档 ID 异常')
     const filter=scope?" AND block_id IN ('"+[...scope].join("','")+"')":''
     let cursor=''
@@ -18,15 +18,18 @@ function createHost(request,openById,history){
       check(signal)
       // Cursor values come exclusively from validated block IDs. The kernel may
       // enforce a smaller row cap than LIMIT, so a short page is not the end.
-      const stmt="SELECT DISTINCT block_id FROM attributes WHERE name='"+folderKey+"' "+
-        "AND value='true' AND block_id=root_id"+filter+" AND block_id > '"+cursor+"' ORDER BY block_id LIMIT 256"
+      const stmt="SELECT DISTINCT block_id, CASE WHEN count(*)=1 THEN min(value) ELSE 'invalid' END AS value "+
+        "FROM attributes WHERE name='"+folderKey+"' AND block_id=root_id"+filter+
+        " AND block_id > '"+cursor+"' GROUP BY block_id ORDER BY block_id LIMIT 256"
       const found=await request('/api/query/sql',{stmt})
       if(found==null||found.length===0)return ids
       if(!Array.isArray(found))throw new Error('文件夹属性读取失败')
-      for(const {block_id:id} of found){
+      for(const {block_id:id,value} of found){
         const valid=scope?scope.has(id):/^\d{14}-[a-z0-9]{7}$/.test(id)
         if(!valid||id<=cursor)throw new Error('文件夹标记索引异常')
-        ids.add(id)
+        const placement=typeof value==='string'?displayPlacement({[folderKey]:value}):'invalid'
+        if(scope&&placement==='invalid')throw Error('排序范围内的标记异常，请先核对')
+        ids.set(id,placement)
         cursor=id
       }
       if(scope&&scope.size===ids.size)return ids
@@ -68,8 +71,11 @@ function createHost(request,openById,history){
   async function readTree(bookId,signal,modes){
     check(signal)
     const {notebooks}=await request('/api/notebook/lsNotebooks',{})
+    check(signal)
+    onBooks?.(notebooks)
     const books=notebooks.filter(b=>!b.closed&&(!bookId||b.id===bookId))
-    const marked=await folderIds(signal)
+    if(!books.length)return []
+    const marked=await placementIndex(signal)
     const groups=new Map(), seen=new Set(books.map(b=>b.id))
     const queue=books.map(b=>({notebook:b.id,parentID:''}))
     // Bound concurrency. Emit in native sibling order, independent of network timing.
@@ -89,20 +95,33 @@ function createHost(request,openById,history){
     check(signal)
     const rows=[]
     function append(id,parentId,title,kind,sortMode,icon){
-      rows.push({id,parentId,title,kind,sortMode,icon,order:rows.length})
+      rows.push({id,parentId,title,kind,sortMode,icon,order:rows.length,
+        ...(kind==='book'?{}:{placement:marked.get(id)??'auto',hasSubDocs:groups.has(id)})})
       for(const file of groups.get(id)||[]){
-        append(file.id,id,file.title,marked.has(file.id)?'folder':'note',file.sortMode,file.icon)
+        append(file.id,id,file.title,'note',file.sortMode,file.icon)
       }
     }
     for(const b of books)append(b.id,null,b.name,'book',undefined,b.icon||'')
-    return rows
+    // Verify only malformed index entries in the open scope. No bulk repair.
+    const invalid=rows.filter(r=>r.placement==='invalid')
+    for(let i=0;i<invalid.length;i+=4){
+      check(signal)
+      await Promise.all(invalid.slice(i,i+4).map(async row=>{
+        try{
+          const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id:row.id}),row.id)
+          row.placement=displayPlacement(attrs)
+        }catch{/* Leave the row visibly invalid if verification is unavailable. */}
+      }))
+    }
+    check(signal)
+    return projectPlacement(rows,getDepth())
   }
   // An index commit also fires while editing paragraphs. Only compare document
   // metadata here, without visiting every parent or reading paragraph blocks.
   async function structureChanged(rows,signal){
     const books=new Set(rows.filter(r=>r.kind==='book').map(r=>r.id))
     const byId=new Map(rows.map(r=>[r.id,r]))
-    const marked=await folderIds(signal)
+    const marked=await placementIndex(signal)
     let cursor='',count=books.size
     for(;;){
       check(signal)
@@ -118,7 +137,7 @@ function createHost(request,openById,history){
         const row=byId.get(doc.id)
         const parent=doc.path.split('/').at(-2)||doc.box
         if(!row||row.parentId!==parent||row.title!==(doc.content||'未命名')||
-           marked.has(doc.id)!==(row.kind==='folder'))return true
+           (marked.get(doc.id)??'auto')!==placementOf(row)||row.depthLimit!==getDepth())return true
       }
     }
   }
@@ -157,7 +176,7 @@ function createHost(request,openById,history){
         if(typeof info?.title!=='string'||info['custom-hidden']==='true'||(info.id&&info.id!==ids[j]))
           throw Error('上级目录已变化或隐藏，请刷新后重选')
         rows.push({id:ids[j],parentId:rows.at(-1).id,title:info.title||'未命名',
-          kind:markerKind(verifyFolderAttrs(info,ids[j])),order:rows.length})
+          placement:readPlacement(verifyFolderAttrs(info,ids[j])),order:rows.length})
       })
     }
     const seen=new Set([book,...ancestors])
@@ -184,8 +203,8 @@ function createHost(request,openById,history){
       i+=batch.length
     }
     async function mark(chunk){
-      const marked=await folderIds(signal,new Set(chunk.map(r=>r.id)))
-      for(const row of chunk)row.kind=marked.has(row.id)?'folder':'note'
+      const marked=await placementIndex(signal,new Set(chunk.map(r=>r.id)))
+      for(const row of chunk)row.placement=marked.get(row.id)??'auto'
     }
     for(let i=start;i<rows.length;){
       const batch=[]
@@ -196,7 +215,7 @@ function createHost(request,openById,history){
     // The visible tree alone cannot prove that all sibling IDs are present.
     if(after)await checkIndexedScope(plan,guard)
     guard()
-    return rows
+    return projectPlacement(rows,getDepth())
   }
   // The visible document tree can omit hidden children. Cross-check the
   // affected sibling group, using IDs and paths from this notebook's index.
@@ -254,9 +273,9 @@ function createHost(request,openById,history){
     await checkIndexedScope(plan,guard)
     for(let i=0;i<plan.interval.length;i+=6){
       guard()
-      await Promise.all(plan.interval.slice(i,i+6).map(async ([id,kind])=>{
+      await Promise.all(plan.interval.slice(i,i+6).map(async ([id,kind,placement])=>{
         const attrs=await request('/api/attr/getBlockAttrs',{id})
-        if(!attrs||attrs['custom-hidden']==='true'||markerKind(verifyFolderAttrs(attrs,id))!==kind)
+        if(!attrs||attrs['custom-hidden']==='true'||!matchesPlacement({id,kind,placement},attrs))
           throw Error('同级文档标记已变化，请刷新后重选')
       }))
     }
@@ -269,7 +288,7 @@ function createHost(request,openById,history){
       if(where?.notebook!==plan.book||where.path!==row.path||!attrs||
         attrs['custom-hidden']==='true'||(attrs.id!==undefined&&attrs.id!==row.id)||
         (attrs.title&&attrs.title!==row.title)||
-        markerKind(verifyFolderAttrs(attrs,row.id))!==row.kind){
+        !matchesPlacement(row,attrs)){
         throw Error('文档的位置、标题或标记已变化，请刷新后重选')
       }
     }))
@@ -323,6 +342,9 @@ function createHost(request,openById,history){
       if(!get(id))throw Error('文档已移除、隐藏或笔记本已关闭')
       for(let r=get(id);r;r=get(r.parentId))touches.add(r.id)
     }
+    // The path index can be current while the folder attribute index
+    // still predates a change to a descendant that was not selected.
+    for(const id of groups)touches.add(id)
     // Native moves update the tree before the SQL path index commits.
     const staleIndex=message=>Object.assign(Error(message),{code:'NAV_INDEX_LAG'})
     const expected=new Map()
@@ -385,7 +407,7 @@ function createHost(request,openById,history){
         if(where?.notebook!==loc.book||where.path!==loc.path||!attrs||Array.isArray(attrs)||attrs['custom-hidden']==='true'||
           (lagged.has(id)&&(attrs.id!==id||attrs.title!==row.title))||
           (attrs.id&&attrs.id!==id)||(attrs.title&&attrs.title!==row.title)||
-          markerKind(verifyFolderAttrs(attrs,row.id))!==row.kind)throw Error('文档位置、名称或标记已改变')
+          !matchesPlacement(row,attrs))throw Error('文档位置、名称或标记已改变')
         if(attrs.id===id&&attrs.title===row.title&&!Object.hasOwn(attrs,'custom-sy-subdoc-sort-mode'))
           inherits.add(id)
       }))

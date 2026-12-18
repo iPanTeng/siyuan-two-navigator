@@ -8,8 +8,12 @@ function escapeNavMessage(text){
   return String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 }
 
-function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
-  let dialog=null,busy=false,disposed=false,controller=null,answer=null,sortPrompt=null
+function shouldSkipPlacement(action,remembered){
+  return remembered===true&&(action==='mark'||action==='unmark')
+}
+
+function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choices}){
+  let dialog=null,checking=false,busy=false,disposed=false,controller=null,answer=null,sortPrompt=null
   function el(tag,parent,text,cls){
     const node=document.createElement(tag)
     if(text!=null)node.textContent=text
@@ -47,7 +51,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     return {body,status,bar,cancel}
   }
   function ready(){
-    if(busy||disposed||sortPrompt)return false
+    if(checking||busy||disposed||sortPrompt)return false
     if(canWrite())return true
     notify('当前只读或正在处理其他操作，无法更改文档树。')
     return false
@@ -72,14 +76,18 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     cancel.textContent='关闭'
     button(bar,'仅重试未确认项',()=>commit(result.failed.map(x=>x.row),enabled,status),'primary')
   }
+  function message(status,text){
+    if(status)status.textContent=text
+    else if(!disposed)notify(text)
+  }
   async function perform(status,fn){
     if(!ready())return
     const state=moves.status()
-    if(state.pending||state.blocked){status.textContent='请先等待排序完成或刷新目录后再提交';return}
+    if(state.pending||state.blocked){message(status,'请先等待排序完成或刷新目录后再提交');return}
     moves.invalidate()
     const current=dialog
     busy=true
-    current.querySelectorAll('button,input,select').forEach(n=>n.disabled=true)
+    current?.querySelectorAll('button,input,select').forEach(n=>n.disabled=true)
     try{await fn()}
     catch(error){
       if(!disposed){
@@ -89,17 +97,21 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
           cancel.textContent='关闭'
           refresh()
         }else{
-          status.textContent=error.message
-          current.querySelectorAll('button,input,select').forEach(n=>n.disabled=false)
+          message(status,error.message)
+          current?.querySelectorAll('button,input,select').forEach(n=>n.disabled=false)
         }
       }
     }finally{busy=false}
   }
-  function commit(items,enabled,status){
+  function commit(items,enabled,status,remember=false){
     if(!items.length)return
     return perform(status,async()=>{
-      status.textContent='正在核对标记…'
-      const result=await service.setFolders(items,enabled,(i,n)=>{status.textContent='已核对 '+i+' / '+n})
+      if(status)status.textContent='正在核对标记…'
+      const result=await service.setFolders(items,enabled,(i,n)=>{
+        if(status)status.textContent='已核对 '+i+' / '+n
+      },()=>!disposed)
+      if(disposed)return
+      if(remember&&!result.failed.length)choices.set('skipPlacementConfirm',true)
       finish(result,enabled)
     })
   }
@@ -116,7 +128,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
         finish(result.result,true,true)
       }else{
         const row=await service.createDocument(parent,input.value)
-        if(!disposed){dismiss();refresh(row.id,'note');notify('已新建文档')}
+        if(!disposed){dismiss();refresh(row.id,row.kind);notify('已新建文档')}
       }
     }),'primary')
     input.oninput=()=>{submit.disabled=!input.value.trim()}
@@ -125,11 +137,21 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     input.focus()
   }
   function choose(info,items,enabled,scan){
-    const title=scan?'批量识别文件夹':enabled?'转为文件夹':'转为普通文档'
+    const title=scan?'批量识别文件夹':enabled?'显示在目录栏':'显示在笔记栏'
     const {body,bar,status}=panel(title)
     if(scan)el('p',body,'只列出有子文档的普通文档。请勾选用作目录的条目。')
-    el('p',body,(enabled?'选中项将从笔记列表显示到左侧目录。':'选中项将从目录回到上级目录的笔记列表。')+
-      '只改标记，正文、原图标和实际层级不变。')
+    el('p',body,(enabled?'选中的文档将显示在左侧目录栏。':'选中的文档将显示在右侧笔记栏。')+
+      '只改显示位置，正文、原图标和实际层级不变。')
+    let remember
+    if(!scan&&choices){
+      const label=el('label',bar,null,'placement-choice')
+      remember=el('input',label)
+      remember.type='checkbox'
+      remember.name='skipPlacementConfirm'
+      remember.checked=false
+      el('span',label,'不再提示')
+      bar.prepend(label)
+    }
     const tools=el('div',body,null,'two-nav-tools')
     const count=el('span',tools)
     const list=el('div',body,null,'two-nav-items')
@@ -139,7 +161,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
       submit.disabled=selected.size===0
       submit.textContent='确认转换'+(selected.size?'（'+selected.size+'）':'')
     }
-    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status),'primary')
+    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status,remember?.checked===true),'primary')
     const labels=new Map()
     for(const row of items){
       const label=el('label',list)
@@ -167,8 +189,9 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     update()
     status.textContent=scan?'扫描范围　'+info.title:'未勾选的条目不变'
   }
-  async function run(action,ids,book,snapshot){
-    if(!ready())return
+  async function run(action,ids,book,snapshot,expected){
+    if(!ready()||dialog)return
+    ids=[...ids]
     const state=moves.status()
     if(state.pending||state.blocked){
       notify(state.pending?'正在保存排序，请稍后管理文件夹':'请先刷新文档树并核对顺序')
@@ -176,43 +199,71 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     }
     controller?.abort()
     const task=controller=new AbortController()
-    const {body,bar}=panel('Two Navigator')
-    const progress=el('p',body,'正在读取文档层级…')
+    const skip=shouldSkipPlacement(action,choices?.skipPlacementConfirm)
+    let progress
+    if(!skip){
+      const {body,bar}=panel('Two Navigator')
+      progress=el('p',body,'正在读取文档层级…')
+      bar.querySelector('button').onclick=()=>{task.abort();dismiss()}
+    }
     const loading=dialog
-    bar.querySelector('button').onclick=()=>{task.abort();dismiss()}
+    checking=skip
     try{
       const rows=await load(book,task.signal)
       if(task.signal.aborted||loading!==dialog)return
       const info=describeRows(rows)
       const targets=ids.map(id=>info.get(id))
       if(!targets.length||targets.some(row=>!row))throw Error('文档已变动，请刷新后重选')
+      if(expected&&targets.some((row,i)=>{
+        const source=expected[i]
+        return !source||source.id!==row.id||source.notebookId!==row.book||
+          (skip&&!source.path)||(source.title!==undefined&&source.title!==row.title)||
+          (source.depthLimit!==undefined&&source.depthLimit!==row.depthLimit)||
+          (source.path&&source.path!==row.path)
+      }))throw Error('文档已移动，请刷新后重选')
       const item=targets[0]
       if(snapshot){
         if(targets.length!==1||item.id!==snapshot.id||item.book!==snapshot.book||
           item.path!==snapshot.path||item.title!==snapshot.title)throw Error('文档已变化，请刷新后重选')
         if(snapshot.kind!=='book'){
-          const actual=await service.currentKind(snapshot)
+          const actual=service.inspect?await service.inspect(snapshot):{kind:await service.currentKind(snapshot)}
           if(disposed||task.signal.aborted||loading!==dialog)return
-          if(snapshot.kind!==actual)throw Error('文档类型已变化，请刷新后重选')
-          item.kind=actual
+          if(snapshot.kind!==actual.kind||snapshot.placement!==undefined&&actual.placement!==snapshot.placement)
+            throw Error('文档类型已变化，请刷新后重选')
+          Object.assign(item,actual)
         }
       }
       if(action==='new-folder'||action==='new-note'){
         create(item,action==='new-folder')
       }else{
         const scan=action==='scan'
-        progress.textContent='正在核对文档标记…'
+        if(progress)progress.textContent='正在核对文档标记…'
         // A single dock context-menu target was already verified above.
         const items=snapshot&&!scan
           ?targets.filter(r=>r.kind===(action==='mark'?'note':'folder'))
           :await service.conversionCandidates(info,targets,action,task.signal)
         if(disposed||task.signal.aborted||loading!==dialog)return
-        if(!scan&&!items.length)throw Error('所选文档已是目标类型')
-        choose(scan?info.get(item.book):null,items,action!=='unmark',scan)
+        if(!scan&&!items.length)throw Error('所选文档已在目标栏')
+        if(!scan&&expected){
+          const original=new Map(expected.map(r=>[r.id,r]))
+          if(items.some(r=>{
+            const prev=original.get(r.id)
+            return !prev||prev.placement!==undefined&&prev.placement!==r.placement
+          }))throw Error('文档标记已变化，请重新选择')
+        }
+        if(skip){
+          const selection=new Set(ids)
+          if(selection.size!==ids.length||new Set(items.map(r=>r.id)).size!==items.length||
+            items.some(r=>!selection.has(r.id)||r.kind!==(action==='mark'?'note':'folder')))
+            throw Error('所选范围有变化，请重新选择')
+          // Transfer the preflight lock to perform synchronously, without any modal.
+          checking=false
+          await commit(items,action==='mark',null)
+        }else choose(scan?info.get(item.book):null,items,action!=='unmark',scan)
       }
     }catch(error){
       if(!task.signal.aborted&&dialog===loading){dismiss();notify(error.message)}
-    }
+    }finally{if(controller===task)checking=false}
   }
   async function direct(parent){
     if(!ready()||dialog)return
@@ -223,7 +274,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
       moves.invalidate?.()
       const title=globalThis.window?.siyuan?.languages?.untitled||'未命名'
       const row=await service.createDocument(parent,title)
-      if(!disposed){refresh(row.id,'note');notify('已新建文档')}
+      if(!disposed){refresh(row.id,row.kind);notify('已新建文档')}
     }catch(error){
       if(disposed)return
       if(error.unconfirmedId){
@@ -234,7 +285,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
       refresh()
     }finally{busy=false}
   }
-  function commands(ids,book,knownKind,{parent}={}){
+  function commands(ids,book,knownKind,{parent,expected}={}){
     const list=[]
     const icons={'new-note':'iconAddDoc','new-folder':'iconFolder',mark:'iconFolder',unmark:'iconFile',scan:'iconSearch'}
     let created=false
@@ -246,14 +297,14 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
         created=true
         return direct(parent)
       }
-      return run(key,ids,book,parent)
+      return run(key,ids,book,parent,expected)
     }})
     if(ids.length===1){
       add('新建文件夹','new-folder')
       add('新建文档','new-note')
     }
-    if(!knownKind||knownKind==='note')add('转为文件夹','mark')
-    if(!knownKind||knownKind==='folder')add('转为普通文档','unmark')
+    if(!knownKind||knownKind==='note')add('显示在目录栏','mark')
+    if(!knownKind||knownKind==='folder')add('显示在笔记栏','unmark')
     if(ids.length===1)add('批量识别文件夹','scan')
     return list
   }
@@ -347,6 +398,6 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm}){
     el('small',body,'文档 ID　'+plan.id)
     cancel.textContent='关闭'
   }
-  return {commands,run,move,undo,moveError,occupied:()=>busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
+  return {commands,run,move,undo,moveError,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
 }
-module.exports={escapeNavMessage,folderUI,verifiedFolderIds}
+module.exports={shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}

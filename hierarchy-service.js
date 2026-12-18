@@ -1,3 +1,4 @@
+const {placementOf,resolveKind}=require('./document-tree')
 const {moveSnapshot,planRestore,simulateMove,planHierarchy}=require('./hierarchy')
 const {moveIndex}=require('./moves')
 function createMoveHistory(now=Date.now,makeIndex=moveIndex,simulate=simulateMove){
@@ -70,6 +71,14 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     // Correct neighbours alone cannot prove that the native reset succeeded.
     if(step.removeSorts&&after.modes[dest]!==6)return false
     if(step.keepSort&&!same(scopeKey(before,plan)[1],scopeKey(after,plan)[1]))return false
+    // Compare persisted intent, then check the resulting projection against
+    // the verified parent chain. A true move can change the effective pane.
+    function sameEntry(x,y){
+      if(!x||!y||x.title!==y.title||placementOf(x)!==placementOf(y)||x.depthLimit!==y.depthLimit)return false
+      if(y.depthLimit===undefined)return x.kind===y.kind
+      const depth=b.location(y).path.split('/').length-1
+      return y.sourceDepth===depth&&resolveKind(y.placement,depth,y.depthLimit)===y.kind
+    }
     const changedParents=new Set([dest,...step.ids.map(id=>a.byId.get(id).parentId)])
     const unaffected=xs=>xs.filter(id=>!moving.has(id))
     // Resetting a destination also changes the effective mode of groups
@@ -88,7 +97,7 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     }
     for(const parent of plan.parents){
       const old=a.byId.get(parent),now=b.byId.get(parent)
-      if(!old||!now||!same(a.location(old),b.location(now))||old.kind!==now.kind)return false
+      if(!sameEntry(old,now)||!same(a.location(old),b.location(now)))return false
       const src=order(a,parent),got=order(b,parent)
       const mode=after.modes[parent]
       if(!same(unaffected(src).sort(),unaffected(got).sort()))return false
@@ -99,14 +108,15 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
         !same(unaffected(src),unaffected(got)))return false
       for(const id of got){
         const x=a.byId.get(id),y=b.byId.get(id)
-        if(!x||x.title!==y.title||x.kind!==y.kind)return false
+        if(!sameEntry(x,y))return false
       }
     }
     for(const id of plan.roots){
       const x=a.byId.get(id),y=b.byId.get(id)
-      if(!y||y.parentId!==(moving.has(id)?dest:x.parentId)||y.title!==x.title||y.kind!==x.kind)return false
-      const children=idx=>idx.descendants(id).map(([k,p,t,,rank])=>[k,p,t,rank,idx.byId.get(k).title])
-      if(!same(children(a),children(b)))return false
+      if(!sameEntry(x,y)||y.parentId!==(moving.has(id)?dest:x.parentId))return false
+      const children=idx=>idx.descendants(id).map(([k,p,,,rank])=>[k,p,rank])
+      const prior=children(a)
+      if(!same(prior,children(b))||prior.some(([k])=>!sameEntry(a.byId.get(k),b.byId.get(k))))return false
     }
     const got=order(b,dest)
     if(step.position!=='inside'){

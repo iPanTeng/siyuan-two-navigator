@@ -1,4 +1,4 @@
-# Two Navigator
+# Two Navigator｜双栏导航
 
 [简体中文](README.zh-CN.md)
 
@@ -11,7 +11,11 @@ Select a folder on the left to see its notes on the right. The two panes scroll 
 - Right-click a note to use SiYuan’s native menu. Available commands depend on the selection and installed plugins.
 - Choose a compact or standard layout and customize icons, text and background colors.
 
-Notebook colors stay with the notebook when it is renamed or reordered. Manual text and background settings take priority.
+The illustrations show custom colors. By default, icons and colors follow SiYuan’s document tree. Your custom icons and colors take priority.
+
+On first use or upgrade, unassigned documents in the first two levels below a notebook appear in the directory pane. Deeper documents appear in the notes pane. Change the depth in plugin settings or set it to 0 for manual assignment only. Empty directories stay visible. Manual assignments take priority and never move the original document.
+
+Use the directory header’s More menu to create a notebook. Right-click a document to change its pane. Select “不再提示” and confirm to skip future pane confirmations in either direction. Batch detection still requires review. An unreadable placement marker is flagged in the notes pane and never repaired automatically.
 
 Avoid enabling multiple editions at once. Settings, shortcuts and folder markers are separate for each edition.
 

@@ -20,6 +20,21 @@ function navigatorIcon(value){
   }catch{return null}
 }
 
+// The host chooses icons by the real file tree, not the projected pane.
+function iconSettings(host){
+  const defaults=host?.storage?.['local-images']
+  const value=name=>typeof defaults?.[name]==='string'?defaults[name]:''
+  return JSON.stringify([host?.config?.fileTree?.useSVGDefaultIcon===true,value('note'),value('folder'),value('file')])
+}
+function treeIcon(row,host){
+  const type=row.kind==='book'?'note':row.hasSubDocs?'folder':'file'
+  const symbol=({note:'iconNotebook',folder:'iconFileText',file:'iconFile'})[type]
+  const defaults=host?.storage?.['local-images']
+  const value=navigatorIcon(row.icon)||
+    (host?.config?.fileTree?.useSVGDefaultIcon!==true&&navigatorIcon(defaults?.[type]))
+  return {symbol,...value}
+}
+
 // Pinned links are alternate ways to reach existing, available rows.
 // Never treat a notebook's root document as a notebook action.
 function visiblePins(pins,find){
@@ -62,4 +77,4 @@ function nativeEmojiOptions(groups){
   }
   return result
 }
-module.exports={navigatorIcon,visiblePins,nativeEmojiOptions}
+module.exports={iconSettings,treeIcon,navigatorIcon,visiblePins,nativeEmojiOptions}

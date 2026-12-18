@@ -1,6 +1,6 @@
 const {escapeNavMessage}=require('./folder-ui')
 const {navigatorIcon,nativeEmojiOptions}=require('./native-display')
-const {markerKind,verifyFolderAttrs}=require('./document-tree')
+const {matchesPlacement}=require('./document-tree')
 // Icon belongs to SiYuan. Text and background are local to this workspace.
 function appearanceKey(scope,row){
   return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'+(row.kind==='book'?'book':'doc')+'/'+row.id
@@ -59,7 +59,7 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     const attrs=await request('/api/attr/getBlockAttrs',{id:row.id})
     if(!attrs||typeof attrs!=='object'||Array.isArray(attrs)||attrs.id!==undefined&&attrs.id!==row.id||
       attrs.title&&attrs.title!==row.title||
-      markerKind(verifyFolderAttrs(attrs,row.id))!==row.kind)throw Error('文档已变化')
+      !matchesPlacement(row,attrs))throw Error('文档已变化')
     return attrs.icon||''
   }
   const icon=await current()
@@ -371,6 +371,6 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     }).classList.add('chosen')
     draw()
   }
-  return {open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},occupied:()=>!!popup,dispose(){disposed=true;popup?.destroy();popup=null;cache.clear()}}
+  return {bindWorkspace(next){if(!scope&&next){scope=next;cache.clear()}},open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},occupied:()=>!!popup,dispose(){disposed=true;popup?.destroy();popup=null;cache.clear()}}
 }
 module.exports={appearanceStore,saveAppearance,appearanceKey,washColor,hexToHSV,hsvToHex}

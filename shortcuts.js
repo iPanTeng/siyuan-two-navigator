@@ -1,9 +1,9 @@
 // Workspace-local references. An unavailable target stays in the list until removed.
 function createShortcutStore(scope,io){
-  const key='siyuan-two-navigator/shortcuts-v1/'+encodeURIComponent(scope)
+  const keyFor=scope=>'siyuan-two-navigator/shortcuts-v1/'+encodeURIComponent(scope)
   const valid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)
   const listeners=new Set()
-  let ids=[],raw,unavailable
+  let ids=[],raw,unavailable,key=keyFor(scope)
   function read(){
     if(!scope)throw Error('无法识别工作空间')
     io??=window.localStorage
@@ -32,6 +32,13 @@ function createShortcutStore(scope,io){
     notify()
   }
   return {
+    bindWorkspace(next){
+      if(scope||!next)return
+      scope=next
+      key=keyFor(scope)
+      try{read();unavailable=false}catch{unavailable=true}
+      notify()
+    },
     listeners,list:()=>ids.slice(),has:id=>ids.includes(id),
     add(id){
       if(!valid(id))throw Error('快捷方式目标无效')

@@ -77,9 +77,9 @@ function workspaceDensity(siyuan,request,notify){
     dispose(){disposed=true}
   }
 }
-function createPreferences(workspace,io,notify,preview=false,density){
-  const key=preview?'two-nav-horizontal-v3':'siyuan-two-navigator/layout-v2/'+encodeURIComponent(workspace)
-  let raw,warned=false,dialog
+function createPreferences(workspace,io,notify,preview=false,density,choices){
+  const keyFor=workspace=>preview?'two-nav-horizontal-v3':'siyuan-two-navigator/layout-v2/'+encodeURIComponent(workspace)
+  let key=keyFor(workspace),raw,warned=false,dialog
   try{
     if(workspace===null)throw Error('No workspace identity')
     io??=window.localStorage
@@ -90,15 +90,22 @@ function createPreferences(workspace,io,notify,preview=false,density){
   const legacySort=optionsFor(raw?.options).sort
   const initialOptions=optionsFor(raw?.options)
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
-  if(preview||!workspace)density=undefined
+  if(preview)density=undefined
   const savedDensity=density?.read()
   if(savedDensity)initialOptions.density=savedDensity
   else if(raw?.options?.density==='compact')density?.save('compact',true)
   const listeners=new Set()
   const store={
-    options:initialOptions,layout:raw?.layout||{},listeners,
+    choices,options:initialOptions,layout:raw?.layout||{},listeners,
+    bindWorkspace(next){
+      if(workspace||preview||!next)return
+      workspace=next
+      key=keyFor(next)
+      try{io??=window.localStorage}catch{}
+    },
     save(data,changed=new Set()){
       store.layout=layoutFor(data,store.options)
+      if(!preview&&!workspace)return
       if(preview&&store.options.rememberTree&&typeof data?.open==='string')store.layout.open=data.open
       try{
         // A stale dock can save its scroll position long after another window
@@ -142,19 +149,31 @@ function createPreferences(workspace,io,notify,preview=false,density){
       const fields={nested:'搜索包含下级笔记',rememberTree:'记住当前目录和展开状态',rememberWidth:'记住栏宽和收起状态',rememberScroll:'记住目录和各笔记列表的滚动位置'}
       if(!preview)Object.assign(fields,{auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
       box.innerHTML='<h2>Two Navigator 设置</h2>'+
+        (choices?'<label>默认目录层级<input name="depth" type="number" min="0" step="1" required></label>'+
+          '<small>从笔记本下第一级算起。0 表示仅手动指定。已有手动选择始终优先。</small>':'')+
         '<label>笔记列表排序<select name="sort">'+sortOptions()+'</select></label>'+
         (preview?'':'<small>标题排序只改变双栏显示。用中栏按钮打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。</small>')+
         Object.entries(fields).map(([name,title])=>'<label><input type="checkbox" name="'+name+'">'+title+'</label>').join('')+
         '<small>这里的选项只影响本机的 Two Navigator。搜索结果和标题排序下暂停笔记拖拽。关闭记忆并保存会清除对应记录。</small>'+
         '<div class="two-nav-actions"><button>恢复默认</button><button>取消</button><button class="primary">保存</button></div>'
-      const sort=box.querySelector('select'),inputs=[...box.querySelectorAll('input')]
+      const depth=box.querySelector('input[name="depth"]')
+      const sort=box.querySelector('select'),inputs=[...box.querySelectorAll('input[type="checkbox"]')]
+      if(depth)depth.value=String(choices.depth)
       let resetDensity=false
       function fill(opts){if(sort)sort.value=opts.sort;for(const input of inputs)input.checked=opts[input.name]}
       fill(store.options)
       const [reset,cancel,save]=box.querySelectorAll('button')
-      reset.onclick=()=>{resetDensity=true;fill(optionsFor())}
+      reset.onclick=()=>{resetDensity=true;fill(optionsFor());if(depth)depth.value=String(choices.defaultDepth)}
       cancel.onclick=()=>box.close()
       save.onclick=()=>{
+        if(depth){
+          const value=depth.valueAsNumber
+          if(!depth.reportValidity()||!Number.isSafeInteger(value)||value<0){
+            notify?.('目录层级应为非负整数。')
+            return
+          }
+          if(value!==choices.depth&&!store.changeDepth(value))return
+        }
         const value={sort:sort?.value,density:resetDensity?'standard':store.options.density}
         for(const input of inputs)value[input.name]=input.checked
         box.close()
@@ -164,7 +183,7 @@ function createPreferences(workspace,io,notify,preview=false,density){
       document.body.append(box)
       box.showModal()
     },
-    dispose(){density?.dispose();dialog?.remove();listeners.clear()}
+    dispose(){choices?.dispose();density?.dispose();dialog?.remove();listeners.clear()}
   }
   return store
 }

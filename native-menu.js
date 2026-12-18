@@ -187,6 +187,7 @@ function showTreeMenu(open,notify,win){
   }
   show.kindFor=items=>matches(items)?pending.kind:null
   show.appearance=items=>matches(items)&&pending.appearance
+  show.targetsFor=items=>matches(items)&&!pending.stale?pending.deletion?.targets:null
   show.commandGuard=items=>matches(items)&&pending.deletion?.valid
   show.dispose=()=>{disposed=true;pending?.guard?.cancel();pending=null}
   return show
@@ -237,7 +238,7 @@ function promoteNavigator(win,kind,count=1){
   const nodes=[...nested.children]
   const names=nodes.map(label)
   const allowed=kind==='book'?['新建文档','新建文件夹','外观设置']:
-    ['新建文档','新建子文件夹',kind==='note'?'转为文件夹':'转为普通文档','外观设置','添加到快捷方式','从快捷方式移除']
+    ['新建文档','新建子文件夹',kind==='note'?'显示在目录栏':'显示在笔记栏','外观设置','添加到快捷方式','从快捷方式移除']
   if(!names.includes('新建文档')||!names.includes('外观设置')||
      names.some(n=>!allowed.includes(n))||new Set(names).size!==names.length||
      names.includes('添加到快捷方式')&&names.includes('从快捷方式移除'))return
@@ -257,7 +258,7 @@ function promoteNavigator(win,kind,count=1){
 }
 
 // Called by SiYuan for both its own tree and menus opened through the API.
-function addNavigatorMenu(detail,commands,kindFor,appearance,current){
+function addNavigatorMenu(detail,commands,kindFor,appearance,current,resolveTarget,snapshots){
   if(!detail?.menu||!Array.isArray(detail.items)||!detail.items.length)return
   const {items,type}=detail
   const book=items[0].notebookId
@@ -276,7 +277,34 @@ function addNavigatorMenu(detail,commands,kindFor,appearance,current){
   const kind=isBook?'book':kindFor?.(items)??null
   const edit=appearance?.(items)
   const own=edit&&ids.length===1
-  const source=own?commands(ids,scope,kind,{parent:edit.parent}):commands(ids,scope,kind)
+  const expected=isBook?undefined:items.map(({id,notebookId,path})=>({id,notebookId,path}))
+  if(snapshots&&expected){
+    if(expected.length!==snapshots.length)return
+    for(const [i,item] of expected.entries()){
+      const r=snapshots[i]
+      if(!r||r.id!==item.id||r.book!==item.notebookId||r.path!==item.path)return
+      Object.assign(item,{title:r.title,placement:r.placement,depthLimit:r.depthLimit})
+    }
+  }
+  // Native-only selection: no dock snapshot exists. Resolve just the IDs in
+  // the event on first opening this group, then keep these values until click.
+  if(!kind&&expected&&resolveTarget){
+    detail.menu.addItem({label:navigatorMenuLabel,icon:navigatorSymbol,loadSubmenu:async()=>{
+      try{
+        const resolved=[]
+        for(let i=0;i<expected.length;i+=4){
+          const batch=expected.slice(i,i+4)
+          const actual=await Promise.all(batch.map(item=>resolveTarget(item)))
+          for(const [j,entry] of batch.entries())resolved.push({...entry,...actual[j]})
+        }
+        const from=resolved.every(r=>r.kind===resolved[0].kind)?resolved[0].kind:null
+        return commands(ids,scope,from,{expected:resolved}).map(item=>
+          item.key==='new-note'?{...item,label:'新建子文档'}:item)
+      }catch{return [{type:'readonly',label:'未能核对文档，请刷新后重选'}]}
+    }})
+    return
+  }
+  const source=commands(ids,scope,kind,{parent:own?edit.parent:undefined,expected})
   const submenu=[]
   if(own){
     // Keep sibling creation and third-party entries untouched. No scan on these rows.

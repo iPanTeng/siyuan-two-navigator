@@ -1,3 +1,4 @@
+const {placementOf,projectPlacement}=require('./document-tree')
 // Resolve against the real tree. A visible row may skip ordinary document ancestors.
 function dropZone(y,height){
   return y*5<height?'before':y*5>height*4?'after':'inside'
@@ -86,7 +87,7 @@ function planHierarchy(index,intent){
 // Scope the proof to the affected sibling groups, ancestor chains and moving subtrees.
 // Icons and absolute preorder offsets may legitimately change on another branch.
 function moveSnapshot(index,plan){
-  const info=r=>[r.id,r.parentId,r.kind,r.title,r.sortMode??null]
+  const info=r=>[r.id,r.parentId,r.kind,r.title,r.sortMode??null,placementOf(r),r.depthLimit??0]
   return JSON.stringify([
     plan.parents.map(id=>{
       const chain=[]
@@ -125,7 +126,8 @@ function simulateMove(index,step,mode){
     walk(book.id)
   }
   if(next.length!==index.rows.length)throw Error('移动后的层级不完整')
-  return next
+  const limit=index.byId.get(ids[0])?.depthLimit
+  return limit===undefined?next:projectPlacement(next,limit)
 }
 // Restore contiguous runs against stable, unmoved siblings. Multiple disjoint
 // runs cannot safely be restored by a single "move before" request.

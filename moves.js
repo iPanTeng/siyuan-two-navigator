@@ -1,5 +1,5 @@
 const {moveSnapshot,planRestore}=require('./hierarchy')
-const {documentLocation}=require('./document-tree')
+const {documentLocation,placementOf}=require('./document-tree')
 // Work with the real document tree. Neither the collapsed view nor indentation
 // in the folder pane is a reliable source of parent IDs.
 const manualSort=6
@@ -19,7 +19,7 @@ function moveIndex(rows){
     for(let i=0;i<queue.length;i++){
       for(const [position,child] of children(queue[i]).entries()){
         if(queue.length>rows.length)throw Error('文档层级异常')
-        items.push([child.id,child.parentId,child.kind,child.sortMode,position])
+        items.push([child.id,child.parentId,child.kind,child.sortMode,position,placementOf(child)])
         queue.push(child.id)
       }
     }
@@ -64,10 +64,10 @@ function planChange(rows,id,action,index=moveIndex(rows)){
   const start=siblings.indexOf(item),end=siblings.indexOf(anchor)
   const interval=siblings.slice(Math.min(start,end)+1,Math.max(start,end))
   const group={id:parent.id,root:parent.kind==='book',
-    items:siblings.map(r=>[r.id,r.title,r.kind,r.sortMode])}
+    items:siblings.map(r=>[r.id,r.title,r.kind,r.sortMode,placementOf(r)])}
   return {allowed:true,id,kind:item.kind,action:{...action},book:from.book,fromLabel:from.label,
-    order,group,interval:interval.map(r=>[r.id,r.kind]),
-    targets:[item,parent,anchor].map(r=>({id:r.id,title:r.title,kind:r.kind,...location(r)})),
+    order,group,interval:interval.map(r=>[r.id,r.kind,placementOf(r)]),
+    targets:[item,parent,anchor].map(r=>({id:r.id,title:r.title,kind:r.kind,placement:placementOf(r),...location(r)})),
     descendants:descendants(id)}
 }
 
@@ -77,12 +77,12 @@ function verifyChange(rows,plan){
   if(!item||item.parentId!==plan.group.id||location(item).book!==plan.book||
       location(item).path!==plan.targets[0].path)return false
   const parent=byId.get(plan.group.id)
-  if(!parent||parent.kind!==plan.targets[1].kind||location(item).label!==plan.fromLabel)return false
+  if(!parent||parent.kind!==plan.targets[1].kind||placementOf(parent)!==plan.targets[1].placement||location(item).label!==plan.fromLabel)return false
   const actual=children(plan.group.id)
   if(actual.length!==plan.order.length||actual.some((r,i)=>r.id!==plan.order[i]))return false
-  for(const [id,title,kind,mode] of plan.group.items){
+  for(const [id,title,kind,mode,placement] of plan.group.items){
     const row=byId.get(id)
-    if(!row||row.title!==title||row.kind!==kind||row.sortMode!==mode)return false
+    if(!row||row.title!==title||row.kind!==kind||placementOf(row)!==placement||row.sortMode!==mode)return false
   }
   return JSON.stringify(descendants(item.id))===JSON.stringify(plan.descendants)
 }

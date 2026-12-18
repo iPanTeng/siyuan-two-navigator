@@ -1,11 +1,11 @@
 .two-nav-panel{
- --page:#f4f1e9;--text:#24231f;--muted:#76736a;--rule:#d9d4c7;--selected:#e7def6;--paper:#fcfbf7;--hover:#2420170c;
+ --page:#f4f1e9;--text:#24231f;--muted:#76736a;--rule:#d9d4c7;--selected:var(--hover);--paper:#fcfbf7;--hover:#2420170c;
  font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif;
  color:var(--text);background:var(--page);height:100%;display:flex;flex-direction:column;user-select:none;
  & *{box-sizing:border-box}
  & svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75;flex:none}
  & button{appearance:none;border:none;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;border-radius:6px}
- & button:focus-visible,.grip:focus-visible{outline:2px solid #9078c4;outline-offset:-2px}
+ & button:focus-visible,.grip:focus-visible{outline:2px solid var(--b3-theme-primary,currentColor);outline-offset:-2px}
  & span,& strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  & .panes{flex:1;overflow-x:auto;display:flex;min-height:0}
  & section{flex:none;min-width:0;display:flex;flex-direction:column}
@@ -14,7 +14,7 @@
  & .grip{position:relative;width:1px;background:var(--rule);cursor:col-resize;touch-action:none;z-index:2}
  & .grip:after{content:"";position:absolute;inset:0 -5px}
  & .grip:before{content:"";position:absolute;background:var(--muted);opacity:.42;border-radius:2px;width:3px;height:28px;top:47%;left:-1px}
- & .grip:hover,& .drag{background:#9474cc}
+ & .grip:hover,& .drag{background:var(--b3-theme-primary,currentColor)}
  & header,& footer,& .cap{display:flex;align-items:center;color:var(--muted);gap:8px}
  & header{height:54px;flex:none;padding:0 13px;border-bottom:1px solid var(--rule)}
  & .list header{padding-left:21px}
@@ -34,15 +34,10 @@
  & .expanded [data-act=toggle] svg{transform:rotate(90deg)}
  & .label{height:100%;min-width:0;flex:1;justify-content:flex-start;gap:10px;text-align:left}
  & small{margin-left:auto;font-size:12px;font-weight:400;background:color-mix(in srgb,var(--paper) 48%,transparent);min-width:21px;border-radius:5px;text-align:center;line-height:20px;color:var(--muted)}
- & .nav .label svg{color:var(--branch)}
- & .nav .d0{background:color-mix(in srgb,var(--branch) 13%,var(--paper));font-weight:700;font-size:17px;height:26px;margin:2px 0;border-radius:9px}
+ & .tree-icon{width:16px;height:16px;color:var(--muted)}
+ & .nav .d0{font-weight:700;font-size:17px;height:26px;margin:2px 0;border-radius:9px}
  & .nav .d1{font-size:15px;font-weight:600}
  & .nav .row:not(.d0,.d1){font-size:14px}
- & .nav .d0:hover{background:color-mix(in srgb,var(--branch) 19%,var(--paper))}
- & .book{display:block;width:13.5px;height:15px;margin-inline:1.75px;border-radius:2px;background:radial-gradient(circle at 77% 27%,white 1.55px,transparent 1.9px),var(--branch);flex:none}
- & .dot{width:10px;height:10px;border-radius:50%;background:var(--branch);margin:0 4px;flex:none}
- & .solid{fill:currentColor;stroke-width:1}
- & .nav .d3 svg:not([data-act=toggle] svg){width:15px}
  & .row.active{background:var(--selected)!important}
  & .list .paper{width:16px;color:var(--muted)}
  & .empty{color:var(--muted);padding:24px;text-align:center;font-size:14px}
@@ -77,9 +72,9 @@
   & .row{font-size:14px}
  }
  @media(prefers-color-scheme:dark){
-   --page:#282826;--text:#f1eee8;--muted:#bcbab4;--rule:#45443f;--paper:#20211f;--hover:#ffffff10;--selected:#514360;
+   --page:#282826;--text:#f1eee8;--muted:#bcbab4;--rule:#45443f;--paper:#20211f;--hover:#ffffff10;--selected:var(--hover);
    & h2{color:#ff8969}
-   & .nav .label svg,& .book,& .dot{filter:brightness(1.45)}
+
  }
 }
 
@@ -87,7 +82,7 @@
 /* Dock boundary: only the two navigation panes belong to the plugin. */
 .two-nav-panel.live {
   width:100%;min-height:0;flex:1;overflow:hidden;container-type:inline-size;
-  /* Paint the theme once behind both panes. Keep row and branch colors independent. */
+  /* Paint the theme once behind both panes. Keep user overrides independent. */
   background:var(--b3-theme-background,var(--page));
   & .list{background:transparent}
   & .panes{overflow:hidden}
@@ -110,13 +105,14 @@
   & .startup button{padding:6px 10px;margin-top:8px;background:var(--hover)}
   &[aria-busy=true] footer button{opacity:.55}
 }
-:root[data-theme-mode="dark"] .two-nav-panel.live{
- --page:#282826;--text:#f1eee8;--muted:#bcbab4;--rule:#45443f;--paper:#20211f;--hover:#ffffff10;--selected:#514360;
+/* Use SiYuan's list colors in both light and dark themes. */
+.two-nav-panel.live{
+ --page:var(--b3-theme-background);--paper:var(--b3-theme-background);
+ --text:var(--b3-theme-on-background);--muted:var(--b3-theme-on-surface);
+ --rule:var(--b3-border-color);--hover:var(--b3-list-hover);--selected:var(--b3-list-hover);
+ & [data-act=toggle]:hover{background:var(--b3-list-icon-hover)}
 }
-:root[data-theme-mode="light"] .two-nav-panel.live{
- --page:#f4f1e9;--text:#24231f;--muted:#76736a;--rule:#d9d4c7;--selected:#e7def6;--paper:#fcfbf7;--hover:#2420170c;
- & .nav .label svg,& .book,& .dot{filter:none}
-}
+.layout__tab--active .two-nav-panel.live{--selected:var(--b3-theme-primary-lightest)}
 
 @container (max-width:440px){
  .two-nav-panel.live {
@@ -140,7 +136,7 @@
 
 .two-nav-panel{
   & .nav .row:not(.d0){height:26px;margin:2px 0}
-  & .row.picked{box-shadow:inset 0 0 0 1.5px #9674c7;background:var(--selected)}
+  & .row.picked{box-shadow:inset 0 0 0 1.5px var(--b3-theme-primary,currentColor);background:var(--selected)}
   & footer [data-act=manage]{margin-left:0;flex:none}
   & footer [data-act=refresh]{flex:none}
 }
@@ -206,7 +202,7 @@
   & .native-icon{fill:currentColor;stroke:none}
   & .ordering{display:grid;place-items:center;position:relative;flex:none;cursor:pointer;border-radius:6px}
   & .ordering select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
-  & .ordering:focus-within{outline:2px solid #9078c4}
+  & .ordering:focus-within{outline:2px solid var(--b3-theme-primary,currentColor)}
   & .ordering:hover,& .ordering.changed,& [data-act=native-sort].changed{background:var(--selected);color:var(--text)}
   & header button,& header .ordering{width:25px;height:26px}
   & header svg{width:15px;height:15px}
@@ -214,7 +210,7 @@
   & .list header strong{padding-inline:3px}
   & .filter{display:flex;flex:none;align-items:center;gap:4px;margin:6px 7px 0;padding:2px 4px;border:1px solid var(--rule);border-radius:7px;background:var(--paper)}
   & .filter input{user-select:text;outline:none;background:none;color:var(--text);box-shadow:none;border:none;font:inherit;font-size:14px;min-width:0;flex:1;padding:4px}
-  & .filter:focus-within{border-color:#9078c4}
+  & .filter:focus-within{border-color:var(--b3-theme-primary,currentColor)}
   & .filter button{flex:none;width:22px;height:24px}
   & .filter svg{width:14px}
   & .filter output{font:12px system-ui;color:var(--muted)}
@@ -243,7 +239,7 @@
  & .row.tinted{background:var(--wash)!important}
  & .row.tinted:hover{background:color-mix(in srgb,var(--wash) 87%,var(--paper))!important}
  & .row.tinted.active{outline:2px solid var(--b3-theme-primary,#9866d7);outline-offset:-2px}
- & .row.tinted.picked{box-shadow:inset 0 0 0 3px #9674c7}
+ & .row.tinted.picked{box-shadow:inset 0 0 0 3px var(--b3-theme-primary,currentColor)}
  & .row.tinted.active.picked{outline-offset:-5px}
  & .row .quick{display:none;flex:none;width:21px;height:22px;font-size:16px;color:var(--muted)}
  & .row:is(:hover,:focus-within) .quick{display:flex}
@@ -258,7 +254,7 @@
  & .mark-tools:not([hidden]){padding:5px 8px;font-size:12px;background:var(--selected);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
  &.marking .label:not([data-kind=book]){cursor:default}
  &.marking .label:not([data-kind=book]) .title{cursor:pointer}
- &.marking [data-act=mode]{box-shadow:inset 0 0 0 1px #9674c7}
+ &.marking [data-act=mode]{box-shadow:inset 0 0 0 1px var(--b3-theme-primary,currentColor)}
  & .mark-tools [data-act=leave-mode]{float:right;font-weight:600;padding-inline:6px;background:var(--paper)}
 }
 .two-nav-command > .b3-menu__icon{color:#7425eb;fill:currentColor}
@@ -328,7 +324,7 @@
  .two-nav-look nav button.b3-button{padding-inline:5px}
 }
 
-/* Density is local to the document list. Depth includes no icon placeholder. */
+/* Density is local to the document list. Glyphs do not change the indentation step. */
 .two-nav-panel .list{
   --note-height:30px;
   --note-size:14px;
@@ -336,7 +332,7 @@
   & .level{padding-left:0;min-width:calc(var(--depth)*20px + 80px + var(--tools,0px) + var(--glyph,0px))}
   & .level:has(.quick){--tools:21px}
   & .level:has(.quick + .quick){--tools:42px}
-  & .level:has(.sy-image,.sy-emoji){--glyph:23px}
+  & .level:has(.sy-image,.sy-emoji,.tree-icon){--glyph:23px}
   & .level:before,& .row>i{display:none}
   & .level>.row{
     height:var(--note-height);padding-left:calc(24px + var(--depth)*20px);
@@ -354,7 +350,7 @@
   }
   & .row.expanded>[data-act=toggle]:after{transform:translateY(-2px) rotate(45deg)}
   & .row.active:not(.tinted,.picked){
-    background:color-mix(in srgb,var(--text) 4%,transparent)!important;
+    background:var(--selected)!important;
     outline:none;box-shadow:none;border:0
   }
 }
@@ -363,3 +359,40 @@
   .two-nav-panel.live .list header{height:auto;min-height:42px;flex-wrap:wrap}
   .two-nav-panel.live .list header strong{flex:1 0 60%}
 }
+
+.two-nav-dialog {
+  & .two-nav-actions:has(.placement-choice){flex-wrap:wrap}
+  & label.placement-choice{margin-right:auto;align-items:center;padding:5px 8px;gap:8px;border-radius:6px}
+  & label.placement-choice input{margin:0}
+}
+
+.two-nav-dialog.two-nav-welcome{
+  width:min(606px,92vw);padding:clamp(14px,4vw,28px) clamp(14px,4vw,32px) 24px;
+  --soft:var(--b3-theme-on-surface,#505864);
+  & header,& .hint,& .example div>div{display:flex;align-items:center;gap:8px}
+  & header{font:600 15px system-ui;color:var(--soft)}
+  & img{width:30px;height:30px;margin-left:-3px}
+  & h2{font-size:clamp(20px,4vw,26px);margin:14px 0 7px;line-height:1.4}
+  & p{font-size:16px;color:var(--soft);margin:0;line-height:1.75}
+  & svg{width:18px;height:18px;fill:currentColor;color:var(--soft);flex:none}
+  & .example{margin:21px 0 19px;border:1px solid var(--b3-border-color,#8884);border-radius:10px;display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
+  & .example>div{padding:10px 10px 15px;min-width:0}
+  & .example>div:first-child{background:var(--b3-theme-surface,#f7f9fb);border-right:1px solid var(--b3-border-color,#8884)}
+  & .example b{display:block;color:var(--soft);margin:4px 10px 10px}
+  & .example div>div{min-height:35px;font-size:16px;padding-left:10px;border-radius:6px}
+  & .example>div:first-child>div:nth-child(3){padding-left:30px}
+  & .example>div:first-child>div:last-child{padding-left:50px;color:var(--b3-theme-primary,#195ac2);background:var(--b3-theme-primary-lightest,#deebff);font-weight:600}
+  & .hint{font-size:15px;line-height:1.95;gap:10px}
+  & .two-nav-actions{margin-top:21px}
+  & button.primary{padding:8px 23px;font-size:15px}
+  @media(max-width:480px){
+    & .example>div{padding:6px 3px}
+    & .example div>div{font-size:13px;padding-left:2px;gap:3px}
+    & .example>div:first-child>div:nth-child(3){padding-left:8px}
+    & .example>div:first-child>div:last-child{padding-left:18px}
+  }
+}
+.two-nav-preferences label:has([name=depth]){flex-direction:row;align-items:center}
+.two-nav-preferences label input[name=depth]{width:36%;min-width:64px}
+.two-nav-panel.live .nav header{height:auto;min-height:42px;flex-wrap:wrap;row-gap:2px}
+.two-nav-panel.live .nav header strong{min-width:min(4em,calc(100% - 40px))}
