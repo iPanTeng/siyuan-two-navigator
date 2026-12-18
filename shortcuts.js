@@ -1,0 +1,101 @@
+// Workspace-local references. An unavailable target stays in the list until removed.
+function createShortcutStore(scope,io){
+  const key='siyuan-two-navigator/shortcuts-v1/'+encodeURIComponent(scope)
+  const valid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)
+  const listeners=new Set()
+  let ids=[],raw,unavailable
+  function read(){
+    if(!scope)throw Error('无法识别工作空间')
+    io??=window.localStorage
+    const saved=io.getItem(key)
+    const value=saved==null?[]:JSON.parse(saved)
+    if(!Array.isArray(value)||!value.every(valid))throw Error('快捷方式数据异常')
+    raw=saved
+    ids=[...new Set(value)]
+  }
+  try{read()}catch{unavailable=true}
+  const notify=()=>listeners.forEach(fn=>fn())
+  function save(next){
+    if(unavailable)throw Error('快捷方式存储不可用，原数据已保留。')
+    const value=JSON.stringify(next)
+    try{
+      if(io.getItem(key)!==raw){
+        read()
+        notify()
+        throw Error('列表已在其他窗口更改')
+      }
+      if(value===raw)return
+      io.setItem(key,value)
+    }catch{throw Error('快捷方式未保存，请核对本机存储和最新列表。')}
+    raw=value
+    ids=next
+    notify()
+  }
+  return {
+    listeners,list:()=>ids.slice(),has:id=>ids.includes(id),
+    add(id){
+      if(!valid(id))throw Error('快捷方式目标无效')
+      if(!ids.includes(id))save([...ids,id])
+    },
+    remove(id){if(ids.includes(id))save(ids.filter(k=>k!==id))},
+    move(id,beforeId){
+      if(!ids.includes(id)||id===beforeId)return
+      const next=ids.filter(k=>k!==id)
+      const index=beforeId==null?next.length:next.indexOf(beforeId)
+      if(index<0)return
+      next.splice(index,0,id)
+      save(next)
+    }
+  }
+}
+
+// Private pointer gesture, separate from document DnD, native drag payloads and undo.
+function bindShortcutDrag(box,store,report,released){
+  const control=new AbortController()
+  let gesture,block=false
+  function on(type,fn){box.addEventListener(type,fn,{capture:true,signal:control.signal})}
+  function clear(){
+    gesture?.over?.removeAttribute('data-edge')
+    gesture=null
+  }
+  function release(){
+    if(!gesture)return
+    clear()
+    released?.()
+  }
+  on('pointerdown',e=>{
+    block=false
+    const button=e.target.closest('[data-act=jump]')
+    if(!button||!e.isPrimary||e.button||e.pointerType==='touch')return
+    gesture={id:button.dataset.id,pointer:e.pointerId,y:e.clientY}
+    button.setPointerCapture(e.pointerId)
+  })
+  on('pointermove',e=>{
+    if(!gesture||gesture.pointer!==e.pointerId||(!block&&Math.abs(e.clientY-gesture.y)<5))return
+    block=true
+    gesture.over?.removeAttribute('data-edge')
+    const over=box.ownerDocument.elementFromPoint(e.clientX,e.clientY)?.closest('.shortcut-row')
+    gesture.over=null
+    if(!over||!box.contains(over))return
+    const bounds=over.getBoundingClientRect()
+    over.dataset.edge=e.clientY<bounds.top+bounds.height/2?'before':'after'
+    gesture.over=over
+  })
+  on('pointerup',e=>{
+    if(!gesture||gesture.pointer!==e.pointerId)return
+    const {id,over}=gesture
+    const valid=over&&box.contains(over)&&over.contains(box.ownerDocument.elementFromPoint(e.clientX,e.clientY))
+    const before=over?.dataset.edge==='before'?over?.dataset.key:over?.nextElementSibling?.dataset.key
+    clear()
+    if(block&&valid)try{store.move(id,before)}catch(err){report(err.message)}
+    released?.()
+  })
+  on('pointercancel',release)
+  on('lostpointercapture',release)
+  on('click',e=>{if(block&&e.detail){block=false;e.stopPropagation();e.preventDefault()}})
+  const stop=()=>{clear();control.abort()}
+  stop.engaged=()=>!!gesture
+  stop.cancel=clear
+  return stop
+}
+module.exports={createShortcutStore,bindShortcutDrag}

@@ -1,0 +1,40 @@
+{
+  "name": "siyuan-two-navigator",
+  "author": "Pan Teng",
+  "version": "0.1.22",
+  "minAppVersion": "3.9.0",
+  "backends": [
+    "darwin",
+    "windows",
+    "linux",
+    "docker"
+  ],
+  "frontends": [
+    "desktop",
+    "browser-desktop"
+  ],
+  "displayName": {
+    "default": "Two Navigator",
+    "zh-CN": "Two Navigator"
+  },
+  "description": {
+    "default": "Browse folders and notes side by side, switch to a single pane and use SiYuan’s native context menus.",
+    "zh-CN": "给思源加一个双栏文档树。左边选目录，右边看笔记，保留思源原生的右键菜单，支持单栏和双栏自由切换。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "url": "https://github.com/iPanTeng/siyuan-two-navigator",
+  "icon": "icon.png",
+  "keywords": [
+    "文档树",
+    "双栏",
+    "目录",
+    "文件夹",
+    "导航",
+    "document tree",
+    "split view"
+  ],
+  "preview": "preview.png"
+}
