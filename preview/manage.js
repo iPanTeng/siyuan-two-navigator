@@ -35,7 +35,14 @@ function createPreviewService(getRows){
   }
 }
 
+// The standalone sample has no kernel to supply the real child count.
+function updateParentIcons(rows){
+  const parents=new Set(rows.map(row=>row.parentId))
+  for(const row of rows)row.hasSubDocs=parents.has(row.id)
+}
+
 function startPreview(root,rows){
+  updateParentIcons(rows)
   for(const row of rows)row.sortMode=manualSort
   const original=rows.map(row=>({...row}))
   const service=createPreviewService(()=>rows)
@@ -66,6 +73,7 @@ function startPreview(root,rows){
     paint(next,status,previous,change){
       if(next){
         rows=next
+        updateParentIcons(rows)
         if(change){view.update(rows);view.followMove(change.plan)}
         else view.reorder(rows)
       }
@@ -74,7 +82,7 @@ function startPreview(root,rows){
     onError:(...args)=>ui.moveError(...args)
   })
   const ui=folderUI({service,moves,canWrite:()=>true,load:async()=>rows,notify,
-    refresh(id){view.update(rows);if(id)view.reveal(id)}})
+    refresh(id){updateParentIcons(rows);view.update(rows);if(id)view.reveal(id)}})
   function menu(items,x,y){
     const pop=document.createElement('dialog')
     pop.className='two-nav-dialog demo-menu'
