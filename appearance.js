@@ -1,9 +1,13 @@
 const {escapeNavMessage}=require('./folder-ui')
 const {navigatorIcon,nativeEmojiOptions}=require('./native-display')
 const {matchesPlacement}=require('./document-tree')
+const {treeIconRules,treeEntry,locationSource,nativeSource}=require('./notebook-color')
 // Icon belongs to SiYuan. Text and background are local to this workspace.
+function appearancePrefix(scope){
+  return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'
+}
 function appearanceKey(scope,row){
-  return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'+(row.kind==='book'?'book':'doc')+'/'+row.id
+  return appearancePrefix(scope)+treeEntry(row)
 }
 function lookHex(s){
   return typeof s==='string'&&/^#[a-f0-9]{6}$/i.test(s)?s:''
@@ -86,12 +90,69 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     }
   }
 }
+// Native rows are flat and virtualized. Resolve from the full occurrence
+// key, not sibling order or rendered indentation. Never retain row references.
+function nativeTreeColors(doc,hasBackground){
+  const root=doc.documentElement,Observer=doc.defaultView?.MutationObserver
+  if(!root||!Observer)return {refresh(){},dispose(){}}
+  const row='li.file-tree__row[data-tree-key]',scope='.file-tree__items '+row
+  const attr='data-two-nav-source',marked='li['+attr+']'
+  let watching=false,disposed=false
+  function paint(node){
+    const source=node.isConnected&&node.matches(scope)
+      ?nativeSource(node.getAttribute('data-tree-key'),hasBackground):''
+    if(!source)node.removeAttribute(attr)
+    else if(node.getAttribute(attr)!==source)node.setAttribute(attr,source)
+  }
+  function collect(node,batch){
+    if(node.nodeType!==1)return
+    if(node.matches(row)||node.matches(marked))batch.add(node)
+    else if(node.childElementCount){
+      for(const child of node.querySelectorAll(row+','+marked))batch.add(child)
+    }
+  }
+  const rows=new Observer(records=>{
+    if(!watching||disposed)return
+    const batch=new Set()
+    for(const record of records){
+      if(record.type==='attributes'){
+        if(record.target.matches(row)||record.target.matches(marked))batch.add(record.target)
+      }else{
+        // Typing, previewing and drawing the dock cannot create native tree rows.
+        if(record.target.closest?.('.protyle,.two-nav-panel,.two-nav-look'))continue
+        for(const node of record.addedNodes)collect(node,batch)
+        for(const node of record.removedNodes)collect(node,batch)
+      }
+    }
+    for(const node of batch)paint(node)
+  })
+  function clear(){
+    rows.disconnect()
+    watching=false
+    for(const node of doc.querySelectorAll(marked))node.removeAttribute(attr)
+  }
+  function refresh(){
+    if(disposed)return
+    if(!root.hasAttribute('data-twosak-tree')){
+      if(watching)clear()
+      return
+    }
+    if(!watching){
+      rows.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-tree-key']})
+      watching=true
+    }
+    for(const node of doc.querySelectorAll(scope+','+marked))paint(node)
+  }
+  const toggle=new Observer(refresh)
+  toggle.observe(root,{attributes:true,attributeFilter:['data-twosak-tree']})
+  return {refresh,dispose(){disposed=true;toggle.disconnect();clear()}}
+}
 function appearanceStore(scope,plugin,canWrite,refresh,request){
   const {Dialog,openEmoji,openColorPicker,showMessage}=require('siyuan')
   const key=row=>appearanceKey(scope,row)
   const cache=new Map()
-  function style(row){
-    const id=key(row)
+  const style=row=>read(key(row))
+  function read(id){
     if(!cache.has(id)){
       let data
       try{if(scope)data=JSON.parse(localStorage.getItem(id))}catch{}
@@ -99,7 +160,61 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     }
     return cache.get(id)
   }
-  let popup,session,disposed=false
+  // The native tree can be visible even when the Navigator dock has never
+  // opened. Index only this workspace's saved looks, never tree DOM nodes.
+  let popup,session,disposed=false,sheet
+  const colors=new Map()
+  const hasBackground=entry=>colors.has(entry)
+  let native
+  function removeSheet(){
+    native?.dispose()
+    native=null
+    sheet?.remove()
+    sheet=null
+  }
+  function updateColors(changed){
+    if(disposed||!scope)return
+    const prefix=appearancePrefix(scope)
+    function update(id){
+      if(!id?.startsWith(prefix))return
+      const entry=id.slice(prefix.length)
+      const rules=treeIconRules(entry,washColor(read(id)))
+      if(rules)colors.set(entry,rules)
+      else colors.delete(entry)
+    }
+    try{
+      if(changed)update(changed)
+      else{
+        colors.clear()
+        for(let i=0,n=localStorage.length;i<n;i++)update(localStorage.key(i))
+      }
+      if(!colors.size)return removeSheet()
+      if(!sheet){
+        sheet=document.createElement('style')
+        sheet.dataset.twoNavTreeIcons=''
+        document.head.append(sheet)
+      }
+      sheet.textContent=Array.from(colors.values()).join('\n')
+      native??=nativeTreeColors(document,hasBackground)
+      native.refresh()
+    }catch{
+      colors.clear()
+      // Optional styling must never turn a successful appearance save into
+      // a failed write, or leave the previous workspace's rules in place.
+      removeSheet()
+    }
+  }
+  function otherWindow(event){
+    if(disposed||!scope)return
+    try{if(event.storageArea!==localStorage)return}catch{return}
+    if(event.key===null)cache.clear()
+    else if(event.key.startsWith(appearancePrefix(scope)))cache.delete(event.key)
+    else return
+    updateColors(event.key)
+    refresh(true)
+  }
+  updateColors()
+  window.addEventListener('storage',otherWindow)
   function open(row){
     if(disposed||popup)return
     if(!canWrite())return showMessage('当前只读或有其他操作正在进行')
@@ -353,11 +468,13 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
             const current=JSON.parse(localStorage.getItem(key(row))||'{}')
             if(lookHex(current?.color)!==original.color||washColor(current)!==washColor(original)){
               cache.delete(key(row))
+              updateColors(key(row))
               throw Error('本机配色已变化')
             }
             if(data.color||data.background)localStorage.setItem(key(row),JSON.stringify(data))
             else localStorage.removeItem(key(row))
             cache.set(key(row),data)
+            updateColors(key(row))
           }
         })
         saving=false
@@ -371,6 +488,25 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     }).classList.add('chosen')
     draw()
   }
-  return {bindWorkspace(next){if(!scope&&next){scope=next;cache.clear()}},open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},occupied:()=>!!popup,dispose(){disposed=true;popup?.destroy();popup=null;cache.clear()}}
+  return {
+    bindWorkspace(next){
+      if(disposed||scope||!next)return
+      scope=next
+      cache.clear()
+      updateColors()
+    },
+    iconSource:location=>colors.size?locationSource(location,hasBackground):'',
+    open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},
+    occupied:()=>!!popup,
+    dispose(){
+      disposed=true
+      window.removeEventListener('storage',otherWindow)
+      removeSheet()
+      colors.clear()
+      popup?.destroy()
+      popup=null
+      cache.clear()
+    }
+  }
 }
 module.exports={appearanceStore,saveAppearance,appearanceKey,washColor,hexToHSV,hsvToHex}

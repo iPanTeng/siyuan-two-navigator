@@ -13,6 +13,20 @@ Select a folder on the left to see its notes on the right. The two panes scroll 
 
 The illustrations show custom colors. By default, icons and colors follow SiYuan’s document tree. Your custom icons and colors take priority.
 
+To keep the current row highlighted when you return to the editor, open Navigator settings and enable **Purple selection and hover (紫色选中与悬停)**. The selected row stays purple. Hovering over another row adds a temporary tint and a thin border. This option is off by default and affects only Navigator.
+
+### Optional Two Toolbox integration
+
+Turn on **Five-level folder icons (五级目录图标)** in Two Toolbox in the same window to show notebook icons, folder icons by actual depth, and guides at the visible indentation in each pane. Leaf documents use a page icon.
+
+Right-click a notebook or document in Navigator and choose **Appearance → Background (外观设置 → 背景)**. Default icons follow the chosen color, with lightness adjusted for contrast. For example, a green folder in a blue notebook gives its descendants green icons while the other branches stay blue.
+
+Each icon uses its own background color first, then the nearest ancestor with a background, then the theme. Zero opacity keeps the color. Choose **Remove background** to inherit again. Only the icon color carries over. To restore the theme’s text color alone, choose **Color → Remove color**.
+
+These colors belong to the current workspace. Compatible versions of Two Toolbox use them in SiYuan’s native tree while keeping row backgrounds intact. Custom emoji and images are preserved. Turning off the tree style restores the original icons. A fallback icon is shown while an image loads.
+
+### Choosing a pane
+
 On first use or upgrade, unassigned documents in the first two levels below a notebook appear in the directory pane. Deeper documents appear in the notes pane. Change the depth in plugin settings or set it to 0 for manual assignment only. Empty directories stay visible. Manual assignments take priority and never move the original document.
 
 Use the directory header’s More menu to create a notebook. Right-click a document to change its pane. Select “不再提示” and confirm to skip future pane confirmations in either direction. Batch detection still requires review. An unreadable placement marker is flagged in the notes pane and never repaired automatically.

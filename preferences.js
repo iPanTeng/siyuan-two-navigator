@@ -1,7 +1,7 @@
 // Only display preferences, document IDs and numeric offsets belong here.
 const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题降序'}
 function optionsFor(value={}){
-  const defaults={showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
+  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
   return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
@@ -147,7 +147,7 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       box.className='two-nav-dialog two-nav-preferences'
       box.setAttribute('aria-label','Two Navigator 设置')
       const fields={nested:'搜索包含下级笔记',rememberTree:'记住当前目录和展开状态',rememberWidth:'记住栏宽和收起状态',rememberScroll:'记住目录和各笔记列表的滚动位置'}
-      if(!preview)Object.assign(fields,{auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
+      if(!preview)Object.assign(fields,{purpleSelection:'紫色选中与悬停',auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
       box.innerHTML='<h2>Two Navigator 设置</h2>'+
         (choices?'<label>默认目录层级<input name="depth" type="number" min="0" step="1" required></label>'+
           '<small>从笔记本下第一级算起。0 表示仅手动指定。已有手动选择始终优先。</small>':'')+

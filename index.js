@@ -83,7 +83,49 @@ function nativeEmojiOptions(groups){
   }
   return result
 }
-module.exports={iconSettings,treeIcon,navigatorIcon,visiblePins,nativeEmojiOptions}
+// A pending lazy image still occupies its grid cell, so the browser can
+// load it after a mask disappears. Switch both layers with one attribute.
+function watchImageReadiness(root){
+  const selector='.sy-image > img'
+  const pending=new WeakMap()
+  let disposed=false
+  function reset(img){
+    pending.delete(img)
+    delete img.dataset.navReady
+  }
+  async function ready(img){
+    if(disposed||!root.contains(img)||!img.matches?.(selector))return
+    if(!img.complete||!img.naturalWidth||!img.naturalHeight)return
+    const ticket={src:img.src,current:img.currentSrc}
+    pending.set(img,ticket)
+    try{await img.decode()}catch{return}
+    if(disposed||pending.get(img)!==ticket||!root.contains(img)||!img.matches(selector))return
+    if(img.src===ticket.src&&img.currentSrc===ticket.current&&img.complete&&img.naturalWidth&&img.naturalHeight)
+      img.dataset.navReady='true'
+  }
+  function loaded(event){ready(event.target)}
+  function failed(event){
+    if(event.target.matches?.(selector))reset(event.target)
+  }
+  const changes=new root.ownerDocument.defaultView.MutationObserver(records=>{
+    for(const img of new Set(records.map(record=>record.target))){
+      if(!img.matches(selector))continue
+      reset(img)
+      ready(img)
+    }
+  })
+  changes.observe(root,{subtree:true,attributes:true,attributeFilter:['src','srcset']})
+  root.addEventListener('load',loaded,true)
+  root.addEventListener('error',failed,true)
+  for(const img of root.querySelectorAll(selector))ready(img)
+  return ()=>{
+    disposed=true
+    changes.disconnect()
+    root.removeEventListener('load',loaded,true)
+    root.removeEventListener('error',failed,true)
+  }
+}
+module.exports={watchImageReadiness,iconSettings,treeIcon,navigatorIcon,visiblePins,nativeEmojiOptions}
 
 return module.exports
 })()
@@ -2396,7 +2438,7 @@ const module={exports:{}}
 // Only display preferences, document IDs and numeric offsets belong here.
 const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题降序'}
 function optionsFor(value={}){
-  const defaults={showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
+  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
   return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
@@ -2542,7 +2584,7 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       box.className='two-nav-dialog two-nav-preferences'
       box.setAttribute('aria-label','Two Navigator 设置')
       const fields={nested:'搜索包含下级笔记',rememberTree:'记住当前目录和展开状态',rememberWidth:'记住栏宽和收起状态',rememberScroll:'记住目录和各笔记列表的滚动位置'}
-      if(!preview)Object.assign(fields,{auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
+      if(!preview)Object.assign(fields,{purpleSelection:'紫色选中与悬停',auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
       box.innerHTML='<h2>Two Navigator 设置</h2>'+
         (choices?'<label>默认目录层级<input name="depth" type="number" min="0" step="1" required></label>'+
           '<small>从笔记本下第一级算起。0 表示仅手动指定。已有手动选择始终优先。</small>':'')+
@@ -2992,15 +3034,177 @@ module.exports={createShortcutStore,bindShortcutDrag}
 
 return module.exports
 })()
+// notebook-color.js
+modules["notebook-color.js"]=(()=>{
+const module={exports:{}}
+// The pane's projected depth can skip parents or reset at a pin/search hit.
+// Match the native tree by physical depth and real children instead.
+function toolboxGlyph(row) {
+    if (row.kind === 'book') return 'book';
+    if (!row.hasSubDocs) return 'file';
+    switch (row.sourceDepth) {
+        case 1: return 'solid';
+        case 2: return 'outline';
+        case 3: return 'square';
+        default: return 'bar';
+    }
+}
+
+function luminance(rgb) {
+    const [r, g, b] = rgb.map(channel => {
+        const v = channel / 255;
+        return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * r + .7152 * g + .0722 * b;
+}
+
+function toLab(color) {
+    const [r, g, b] = color.map(v => v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4);
+    const l = Math.cbrt(.4122214708*r + .5363325363*g + .0514459929*b);
+    const m = Math.cbrt(.2119034982*r + .6806995451*g + .1073969566*b);
+    const s = Math.cbrt(.0883024619*r + .2817188376*g + .6299787005*b);
+    return [
+        .2104542553*l + .793617785*m - .0040720468*s,
+        1.9779984951*l - 2.428592205*m + .4505937099*s,
+        .0259040371*l + .7827717662*m - .808675766*s,
+    ];
+}
+
+function fromLab(L, a, b) {
+    const l = (L + .3963377774*a + .2158037573*b) ** 3;
+    const m = (L - .1055613458*a - .0638541728*b) ** 3;
+    const s = (L - .0894841775*a - 1.291485548*b) ** 3;
+    return [
+        4.0767416621*l - 3.3077115913*m + .2309699292*s,
+        -1.2684380046*l + 2.6097574011*m - .3413193965*s,
+        -.0041960863*l - .7034186147*m + 1.707614701*s,
+    ];
+}
+
+function atLightness(L, a, b) {
+    const fits = channels => channels.every(v => v >= -1e-7 && v <= 1.0000001);
+    let linear = fromLab(L, a, b);
+    // Reduce chroma only when the desired shade falls outside sRGB.
+    if (!fits(linear)) {
+        let low = 0, high = 1;
+        for (let i = 0; i < 13; i++) {
+            const t = (low + high) / 2;
+            if (fits(fromLab(L, a*t, b*t))) low = t;
+            else high = t;
+        }
+        linear = fromLab(L, a*low, b*low);
+    }
+    return linear.map(v => {
+        const c = v <= .0031308 ? 12.92*v : 1.055*v**(1/2.4) - .055;
+        return Math.round(255 * Math.max(0, Math.min(1, c)));
+    });
+}
+
+// Preserve the selected hue and chroma. Opacity affects only the surface
+// used to find the closest displayable shade to 3:1 contrast.
+function steadyInk([, a, b], surface, dark) {
+    const base = luminance(surface) + .05;
+    // Prefer dark icons on light pages and light icons on dark pages.
+    // Reverse polarity if that choice would put the target beyond black or white.
+    const lighter = dark ? base * 3 <= 1.05 : base < 3 * .05;
+    const goal = (lighter ? base * 3 : base / 3) - .05;
+    let low = 0, high = 1, best, error = Infinity;
+    for (let i = 0; i < 18; i++) {
+        const L = (low + high) / 2;
+        const ink = atLightness(L, a, b);
+        const y = luminance(ink);
+        if (Math.abs(y - goal) < error) {
+            best = ink;
+            error = Math.abs(y - goal);
+        }
+        if (y < goal) low = L;
+        else high = L;
+    }
+    const color = '#' + best.map(v => v.toString(16).padStart(2, '0')).join('');
+    return { color, lighter, inkY: luminance(best) };
+}
+
+// Resolve by physical IDs, independent of projection, order, titles and depth.
+// hasBackground includes an explicitly configured 0% wash, never text alone.
+const validId = id => typeof id === 'string' && /^\d{14}-[a-z0-9]{7}$/.test(id);
+function resolveIconSource(bookId, pathIds, hasBackground) {
+    if (!validId(bookId) || !Array.isArray(pathIds)) return '';
+    const seen = new Set([bookId]);
+    for (const id of pathIds) {
+        if (!validId(id) || seen.has(id)) return '';
+        seen.add(id);
+    }
+    for (let i = pathIds.length - 1; i >= 0; i--) {
+        const entry = 'doc/' + pathIds[i];
+        if (hasBackground(entry)) return entry;
+    }
+    const book = 'book/' + bookId;
+    return hasBackground(book) ? book : '';
+}
+
+function locationSource(location, hasBackground) {
+    const path = location?.path;
+    if (typeof path !== 'string' || !path.startsWith('/')) return '';
+    if (path === '/') return resolveIconSource(location.book, [], hasBackground);
+    if (!path.endsWith('.sy')) return '';
+    return resolveIconSource(location.book, path.slice(1, -3).split('/'), hasBackground);
+}
+
+function nativeSource(key, hasBackground) {
+    if (typeof key !== 'string' || !key.startsWith('notebook:')) return '';
+    const [book, ...ids] = key.slice('notebook:'.length).split('/');
+    return resolveIconSource(book, ids, hasBackground);
+}
+
+function treeIconRules(entry, wash) {
+    if (typeof entry !== 'string' || !/^(book|doc)\/\d{14}-[a-z0-9]{7}$/.test(entry)) return '';
+    if (typeof wash !== 'string' || !/^#[\da-f]{6}([\da-f]{2})?$/i.test(wash)) return '';
+    const [r, g, b, alpha = 255] = wash.slice(1).match(/../g).map(v => parseInt(v, 16));
+    const rgb = [r, g, b];
+    const source = toLab(rgb);
+    const nav = '.two-nav-panel.live .level';
+    const native = '.file-tree__items li.file-tree__row[data-tree-key^="notebook:"]';
+    let rules = '';
+    for (const dark of [false, true]) {
+        const theme = 'html[data-twosak-tree]' + (dark ? '[data-theme-mode="dark"] ' : ':not([data-theme-mode="dark"]) ');
+        const page = dark ? 30 : 255;
+        const surface = rgb.map(v => Math.round(page + (v - page) * alpha / 255));
+        const { color: painted, lighter, inkY } = steadyInk(source, surface, dark);
+        // A wash can be darker than the dark theme itself. Even light ink
+        // on that wash may lose contrast on an unpainted row. Check the
+        // rounded ink against the page, allowing 2% around the 3:1 target.
+        const paper = [page, page, page];
+        const tooDim = dark && (inkY + .05) / (luminance(paper) + .05) < 3 * .98;
+        const plain = lighter === dark && !tooDim ? painted : steadyInk(source, paper, dark).color;
+        const rule = (selector, ink) => theme + selector + '{--two-nav-tree-icon-color:' + ink + '}';
+        rules += rule(native + '[data-two-nav-source="' + entry + '"]', plain);
+        // The row with its own wash always wins over an inherited plain shade.
+        rules += rule(nav + ':where([data-nav-source="' + entry + '"])', plain);
+        rules += rule(nav + '[data-nav-source="' + entry + '"][data-nav-entry="' + entry + '"]', painted);
+    }
+    return rules;
+}
+
+function treeEntry(row) {
+    return (row.kind === 'book' ? 'book/' : 'doc/') + row.id;
+}
+module.exports = { toolboxGlyph, treeEntry, treeIconRules, resolveIconSource, locationSource, nativeSource };
+
+return module.exports
+})()
 // appearance.js
 modules["appearance.js"]=(()=>{
 const module={exports:{}}
 const {escapeNavMessage}=modules["folder-ui.js"]
 const {navigatorIcon,nativeEmojiOptions}=modules["native-display.js"]
 const {matchesPlacement}=modules["document-tree.js"]
+const {treeIconRules,treeEntry,locationSource,nativeSource}=modules["notebook-color.js"]
 // Icon belongs to SiYuan. Text and background are local to this workspace.
+function appearancePrefix(scope){
+  return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'
+}
 function appearanceKey(scope,row){
-  return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'+(row.kind==='book'?'book':'doc')+'/'+row.id
+  return appearancePrefix(scope)+treeEntry(row)
 }
 function lookHex(s){
   return typeof s==='string'&&/^#[a-f0-9]{6}$/i.test(s)?s:''
@@ -3083,12 +3287,69 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     }
   }
 }
+// Native rows are flat and virtualized. Resolve from the full occurrence
+// key, not sibling order or rendered indentation. Never retain row references.
+function nativeTreeColors(doc,hasBackground){
+  const root=doc.documentElement,Observer=doc.defaultView?.MutationObserver
+  if(!root||!Observer)return {refresh(){},dispose(){}}
+  const row='li.file-tree__row[data-tree-key]',scope='.file-tree__items '+row
+  const attr='data-two-nav-source',marked='li['+attr+']'
+  let watching=false,disposed=false
+  function paint(node){
+    const source=node.isConnected&&node.matches(scope)
+      ?nativeSource(node.getAttribute('data-tree-key'),hasBackground):''
+    if(!source)node.removeAttribute(attr)
+    else if(node.getAttribute(attr)!==source)node.setAttribute(attr,source)
+  }
+  function collect(node,batch){
+    if(node.nodeType!==1)return
+    if(node.matches(row)||node.matches(marked))batch.add(node)
+    else if(node.childElementCount){
+      for(const child of node.querySelectorAll(row+','+marked))batch.add(child)
+    }
+  }
+  const rows=new Observer(records=>{
+    if(!watching||disposed)return
+    const batch=new Set()
+    for(const record of records){
+      if(record.type==='attributes'){
+        if(record.target.matches(row)||record.target.matches(marked))batch.add(record.target)
+      }else{
+        // Typing, previewing and drawing the dock cannot create native tree rows.
+        if(record.target.closest?.('.protyle,.two-nav-panel,.two-nav-look'))continue
+        for(const node of record.addedNodes)collect(node,batch)
+        for(const node of record.removedNodes)collect(node,batch)
+      }
+    }
+    for(const node of batch)paint(node)
+  })
+  function clear(){
+    rows.disconnect()
+    watching=false
+    for(const node of doc.querySelectorAll(marked))node.removeAttribute(attr)
+  }
+  function refresh(){
+    if(disposed)return
+    if(!root.hasAttribute('data-twosak-tree')){
+      if(watching)clear()
+      return
+    }
+    if(!watching){
+      rows.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-tree-key']})
+      watching=true
+    }
+    for(const node of doc.querySelectorAll(scope+','+marked))paint(node)
+  }
+  const toggle=new Observer(refresh)
+  toggle.observe(root,{attributes:true,attributeFilter:['data-twosak-tree']})
+  return {refresh,dispose(){disposed=true;toggle.disconnect();clear()}}
+}
 function appearanceStore(scope,plugin,canWrite,refresh,request){
   const {Dialog,openEmoji,openColorPicker,showMessage}=require('siyuan')
   const key=row=>appearanceKey(scope,row)
   const cache=new Map()
-  function style(row){
-    const id=key(row)
+  const style=row=>read(key(row))
+  function read(id){
     if(!cache.has(id)){
       let data
       try{if(scope)data=JSON.parse(localStorage.getItem(id))}catch{}
@@ -3096,7 +3357,61 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     }
     return cache.get(id)
   }
-  let popup,session,disposed=false
+  // The native tree can be visible even when the Navigator dock has never
+  // opened. Index only this workspace's saved looks, never tree DOM nodes.
+  let popup,session,disposed=false,sheet
+  const colors=new Map()
+  const hasBackground=entry=>colors.has(entry)
+  let native
+  function removeSheet(){
+    native?.dispose()
+    native=null
+    sheet?.remove()
+    sheet=null
+  }
+  function updateColors(changed){
+    if(disposed||!scope)return
+    const prefix=appearancePrefix(scope)
+    function update(id){
+      if(!id?.startsWith(prefix))return
+      const entry=id.slice(prefix.length)
+      const rules=treeIconRules(entry,washColor(read(id)))
+      if(rules)colors.set(entry,rules)
+      else colors.delete(entry)
+    }
+    try{
+      if(changed)update(changed)
+      else{
+        colors.clear()
+        for(let i=0,n=localStorage.length;i<n;i++)update(localStorage.key(i))
+      }
+      if(!colors.size)return removeSheet()
+      if(!sheet){
+        sheet=document.createElement('style')
+        sheet.dataset.twoNavTreeIcons=''
+        document.head.append(sheet)
+      }
+      sheet.textContent=Array.from(colors.values()).join('\n')
+      native??=nativeTreeColors(document,hasBackground)
+      native.refresh()
+    }catch{
+      colors.clear()
+      // Optional styling must never turn a successful appearance save into
+      // a failed write, or leave the previous workspace's rules in place.
+      removeSheet()
+    }
+  }
+  function otherWindow(event){
+    if(disposed||!scope)return
+    try{if(event.storageArea!==localStorage)return}catch{return}
+    if(event.key===null)cache.clear()
+    else if(event.key.startsWith(appearancePrefix(scope)))cache.delete(event.key)
+    else return
+    updateColors(event.key)
+    refresh(true)
+  }
+  updateColors()
+  window.addEventListener('storage',otherWindow)
   function open(row){
     if(disposed||popup)return
     if(!canWrite())return showMessage('当前只读或有其他操作正在进行')
@@ -3350,11 +3665,13 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
             const current=JSON.parse(localStorage.getItem(key(row))||'{}')
             if(lookHex(current?.color)!==original.color||washColor(current)!==washColor(original)){
               cache.delete(key(row))
+              updateColors(key(row))
               throw Error('本机配色已变化')
             }
             if(data.color||data.background)localStorage.setItem(key(row),JSON.stringify(data))
             else localStorage.removeItem(key(row))
             cache.set(key(row),data)
+            updateColors(key(row))
           }
         })
         saving=false
@@ -3368,7 +3685,26 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     }).classList.add('chosen')
     draw()
   }
-  return {bindWorkspace(next){if(!scope&&next){scope=next;cache.clear()}},open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},occupied:()=>!!popup,dispose(){disposed=true;popup?.destroy();popup=null;cache.clear()}}
+  return {
+    bindWorkspace(next){
+      if(disposed||scope||!next)return
+      scope=next
+      cache.clear()
+      updateColors()
+    },
+    iconSource:location=>colors.size?locationSource(location,hasBackground):'',
+    open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},
+    occupied:()=>!!popup,
+    dispose(){
+      disposed=true
+      window.removeEventListener('storage',otherWindow)
+      removeSheet()
+      colors.clear()
+      popup?.destroy()
+      popup=null
+      cache.clear()
+    }
+  }
 }
 module.exports={appearanceStore,saveAppearance,appearanceKey,washColor,hexToHSV,hsvToHex}
 
@@ -3746,7 +4082,8 @@ const {keySelection}=modules["hotkeys.js"]
 const {bindRowDrag}=modules["drag.js"]
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=modules["preferences.js"]
 const {moveIndex}=modules["moves.js"]
-const {treeIcon,visiblePins}=modules["native-display.js"]
+const {treeIcon,visiblePins,watchImageReadiness}=modules["native-display.js"]
+const {treeEntry,toolboxGlyph}=modules["notebook-color.js"]
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=modules["tree.js"]
 const {bindShortcutDrag}=modules["shortcuts.js"]
 const {describeTarget}=modules["folders.js"]
@@ -4154,10 +4491,11 @@ function mount(root,rows,actions={}){
     if(e.key==='Escape'){e.preventDefault();clearFilter();draw();restore();$('[data-act=search]').focus()}
     if(e.key==='Enter'){e.preventDefault();noteList.querySelector('.label')?.click()}
   }
-  function path(id){
+  function locateRow(id){
     const row=find(id)
-    return row?documentLocation(row,find,'  /  ').label:''
+    return row?documentLocation(row,find,'  /  '):null
   }
+  function path(id){return locateRow(id)?.label||''}
   function iconFor(row){
     const icon=treeIcon(row,live?window.siyuan:null)
     const fallback=live&&document.getElementById(icon.symbol)
@@ -4167,15 +4505,7 @@ function mount(root,rows,actions={}){
     if(icon.text)return '<span class="sy-emoji" aria-hidden="true">'+safe(icon.text)+'</span>'
     return '<span class="sy-image" aria-hidden="true"><img alt="" draggable="false" loading="lazy" src="'+safe(icon.src)+'">'+fallback+'</span>'
   }
-  function imageFailed(event){
-    const img=event.target
-    if(img.matches?.('.sy-image > img')){
-      const fallback=img.nextElementSibling
-      if(fallback)img.parentElement.replaceWith(fallback)
-      else img.parentElement.remove()
-    }
-  }
-  root.addEventListener('error',imageFailed,true)
+  const stopImages=watchImageReadiness(root)
   let pins=live?undefined:[],pinsCollapsed=false,marking=false,saving=null,disposed=false
   let fixedIds=new Set(),browseMode='normal',browsing=false
   function markTools(){
@@ -4283,8 +4613,14 @@ function mount(root,rows,actions={}){
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
     const icon=iconFor(r)
-    return '<div class="level" style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
-    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(path(r.id))+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
+    const location=locateRow(r.id)
+    // Use the real notebook even when search, pins or placement hide a parent.
+    const glyph=live?' data-toolbox-glyph="'+toolboxGlyph(r)+'"'+(r.icon?' data-custom-icon':''):''
+    const source=live&&location&&actions.iconSource?.(location)
+    const entry=live&&location?' data-nav-entry="'+safe(treeEntry(r))+'" data-nav-book="'+safe(location.book)+'"'+
+      (source?' data-nav-source="'+safe(source)+'"':''):''
+    return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
+    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   const visibleIds=new Map()
   function visible(id){
@@ -4341,6 +4677,7 @@ function mount(root,rows,actions={}){
     const dir=find(s.dir),current=find(s.open)
     const prior=root.dataset.hidden
     root.dataset.hidden=s.hidden
+    if(live)root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
     root.dataset.density=prefs.options.density
     const navPane=$('.nav'),listPane=$('.list')
     navPane.inert=!shownPage(s.hidden,'left')
@@ -4783,6 +5120,11 @@ function mount(root,rows,actions={}){
     }
   })
   function preferencesChanged(prev){
+    // A tint-only change must not replace focused nodes or clear multiselect.
+    if(live&&prev.purpleSelection!==prefs.options.purpleSelection){
+      root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
+      if(Object.keys(prev).every(k=>k==='purpleSelection'||prev[k]===prefs.options[k]))return
+    }
     titleGate.cancel()
     if(prev.density!==prefs.options.density){
       // Anchor the same visible row, including when headings or a search are present.
@@ -4984,12 +5326,13 @@ function mount(root,rows,actions={}){
     titleInput()
     input.onkeydown=null
     observer.disconnect()
-    root.removeEventListener('error',imageFailed,true)
+    stopImages()
     root.removeEventListener('contextmenu',context)
     root.removeEventListener('pointerdown',guardTurn,true)
     root.removeEventListener('click',guardTurn,true)
     root.removeEventListener('keydown',cancelKey,true)
     root.removeEventListener('click',click)
+    if(live)root.removeAttribute('data-purple-selection')
     root.replaceChildren()
   }
   dispose.navigationRevision=revision
@@ -5482,10 +5825,10 @@ function setupFolderActions(plugin,scope){
     notify:message=>showMessage(escapeNavMessage(message),4000),
     refresh:refreshAfterWrite
   })
-  const look=appearanceStore(scope,plugin,()=>available()&&orderReady()&&!ui.occupied(),()=>{
+  const look=appearanceStore(scope,plugin,()=>available()&&orderReady()&&!ui.occupied(),external=>{
     if(!active)return
-    painters.forEach(fn=>fn())
-    refreshAfterWrite()
+    painters.forEach(fn=>fn(external))
+    if(!external)refreshAfterWrite()
   },request)
   // A browser may start with no workspace path and no notebooks, even
   // closed ones. Bind once, to the same full list used on the next start.
@@ -5663,6 +6006,13 @@ function attachDock(plugin,element){
     iconKey=next
     view.repaint()
   }
+  // Reuse the host-icon repaint guard for storage changes from other windows.
+  // Do not interrupt a gesture or reload the document tree for a colour change.
+  function paintAppearance(external){
+    if(!external)return view.repaint()
+    iconKey=null
+    syncIcons()
+  }
   function scheduleIcons(){
     clearTimeout(iconTimer)
     iconTimer=setTimeout(syncIcons,600)
@@ -5694,13 +6044,13 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,
         open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
-      folders.painters.add(view.repaint)
+      folders.painters.add(paintAppearance)
       view.sortStatus(folders.moves.status())
     }else{
       if(!sameTree)folders.moves.invalidate(rows)
@@ -5889,7 +6239,7 @@ function attachDock(plugin,element){
     folders.listeners.delete(afterWrite)
     folders.sortListeners.delete(sorted)
     observer.disconnect()
-    folders.painters.delete(view?.repaint)
+    folders.painters.delete(paintAppearance)
     view?.()
     root.remove()
   }

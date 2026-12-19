@@ -94,7 +94,11 @@
   & .label{gap:6px}
   & .sy-emoji,& .sy-image{display:grid;place-items:center;flex:none;width:18px;height:18px;line-height:1;font-size:15px;font-weight:400}
   & .sy-image img{width:16px;height:16px;object-fit:contain}
-  & .sy-image img + *{display:none}
+  /* Keep the SVG in the same slot until decoding completes. display:none
+     on a pending lazy image can prevent its first request altogether. */
+  & .sy-image > *{grid-area:1/1}
+  & .sy-image > img:not([data-nav-ready]){visibility:hidden}
+  & .sy-image > img[data-nav-ready] + .tree-icon{display:none}
   & [data-act=retry-pins]{font-size:12px;color:var(--muted)}
   & .level{padding-left:min(calc(16px * var(--depth)),45%)}
   & .level:before{max-width:45%}
@@ -123,7 +127,7 @@
    & .row small,& .list header>svg{display:none}
    & header{gap:1px;padding:0 2px}
    & header button{width:23px}
-   & .level{padding-left:min(calc(9px * var(--depth)),25%)}
+   & .level{padding-left:min(calc(9px * var(--depth)),25%);--nav-guide-step:9px;--nav-guide-limit:25%;--nav-guide-left:8px}
    & .level:before{display:none}
    & .label span,& header strong{font-size:13px}
    & .list .paper{display:none}
@@ -396,3 +400,74 @@
 .two-nav-preferences label input[name=depth]{width:36%;min-width:64px}
 .two-nav-panel.live .nav header{height:auto;min-height:42px;flex-wrap:wrap;row-gap:2px}
 .two-nav-panel.live .nav header strong{min-width:min(4em,calc(100% - 40px))}
+
+/* Optional Two Toolbox integration. Only default glyphs consume the
+   foreground. Neither the notebook nor its descendants get a new row fill. */
+html[data-twosak-tree] .two-nav-panel.live [data-toolbox-glyph]:not([data-custom-icon]){
+  --nav-glyph-color:var(--two-nav-tree-icon-color,var(--muted,currentColor));
+  &[data-toolbox-glyph="book"]{--nav-mask:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20fill='black'%20fill-rule='evenodd'%20d='M5%202.5h11A3.5%203.5%200%200%201%2019.5%206v12.5A3%203%200%200%201%2016.5%2021.5H5A2.5%202.5%200%200%201%202.5%2019V5A2.5%202.5%200%200%201%205%202.5Zm10.75%203A2.25%202.25%200%201%200%2015.75%2010a2.25%202.25%200%200%200%200-4.5Z'/%3E%3C/svg%3E")}
+  &[data-toolbox-glyph="solid"]{--nav-mask:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20fill='black'%20d='M3%205.5A2.5%202.5%200%200%201%205.5%203h3.7a2%202%200%200%201%201.4.6L12%205h6.5A2.5%202.5%200%200%201%2021%207.5v10A2.5%202.5%200%200%201%2018.5%2020h-13A2.5%202.5%200%200%201%203%2017.5Z'/%3E%3C/svg%3E")}
+  &[data-toolbox-glyph="outline"]{--nav-mask:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M3%206a2.5%202.5%200%200%201%202.5-2.5h3.7a2%202%200%200%201%201.4.6L12%205.5h6.5A2.5%202.5%200%200%201%2021%208v9.5a2.5%202.5%200%200%201-2.5%202.5h-13A2.5%202.5%200%200%201%203%2017.5Z'%20fill='none'%20stroke='black'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E")}
+  &[data-toolbox-glyph="square"]{--nav-mask:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Crect%20x='3'%20y='3'%20width='18'%20height='18'%20rx='1.5'%20fill='none'%20stroke='black'%20stroke-width='2'/%3E%3C/svg%3E")}
+  &[data-toolbox-glyph="book"]{--nav-size:19px}
+  &[data-toolbox-glyph="square"]{--nav-size:14px}
+  &[data-toolbox-glyph="bar"]{--nav-size:11px;--nav-height:3px;--nav-radius:999px}
+  /* The global emoji/image default is not tintable. Use a paper mask for
+     that case, and keep the host SVG unchanged when it is available. */
+  &[data-toolbox-glyph="file"]{
+    --nav-size:14px;
+    --nav-mask:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M6%202h8l5%205v14H5V2zM13%202v6h6M9%2012h6M9%2016h5'%20fill='none'%20stroke='black'%20stroke-width='2'%20stroke-linejoin='round'/%3E%3C/svg%3E")
+  }
+  &[data-toolbox-glyph="file"] > .row > .label > svg.tree-icon{
+    width:14px;height:14px;color:var(--nav-glyph-color)
+  }
+  &:not([data-toolbox-glyph="file"]) > .row > .label > svg.tree-icon,
+  & > .row > .label > :is(.sy-emoji,.sy-image){
+    width:var(--nav-size,16px);height:var(--nav-height,var(--nav-size,16px));
+    border-radius:var(--nav-radius,0);font-size:0;
+    background:var(--nav-glyph-color);
+    mask:var(--nav-mask,none) center / contain no-repeat;
+    & > *{display:none}
+  }
+}
+
+/* The left pane compresses deep paths. The right pane uses 20px
+   indentation and can scroll horizontally. Never cover drag ::after. */
+html[data-twosak-tree] .two-nav-panel.live{
+  & .list .level{--nav-guide-step:20px;--nav-guide-left:9px;--nav-guide-limit:100%}
+  & .level[data-toolbox-glyph]:not([data-toolbox-glyph="book"])::before{
+    display:block;left:var(--nav-guide-left,11px);
+    width:calc(var(--depth) * var(--nav-guide-step,16px));
+    max-width:var(--nav-guide-limit,45%);
+    background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--text) 12%,transparent) 0 1px,transparent 1px var(--nav-guide-step,16px))
+  }
+}
+
+/* Selected rows keep their tint when focus moves into the editor. */
+.two-nav-panel.live[data-purple-selection] {
+  --nav-purple-selected:#e7ddf6;
+  --nav-purple-hover:rgba(118,80,232,.16);
+  --nav-purple-edge:rgba(153,75,216,.32);
+  --nav-purple-badge:rgba(159,82,230,.13);
+}
+html[data-theme-mode="dark"] .two-nav-panel.live[data-purple-selection] {
+  --nav-purple-selected:color-mix(in srgb,#a477df 28%,var(--paper));
+  --nav-purple-hover:rgba(175,131,248,.16);
+  --nav-purple-edge:rgba(193,154,255,.55);
+  --nav-purple-badge:rgba(188,139,250,.23);
+}
+.two-nav-panel.live[data-purple-selection] .level:not([data-drop]) > .row.active:not(.picked) {
+  background:var(--nav-purple-selected)!important;
+  border-radius:6px;
+  outline:none;
+}
+.two-nav-panel.live[data-purple-selection] .level:not([data-drop]) > .row.active:not(.picked) > .label > small {
+  background:var(--nav-purple-badge);
+  border-radius:4px;
+  color:var(--text);
+}
+.two-nav-panel.live[data-purple-selection]:not(.is-sorting) .level:not([data-drop]) > .row:not(.active,.picked):hover {
+  background:var(--nav-purple-hover)!important;
+  box-shadow:inset 0 0 0 1px var(--nav-purple-edge);
+  border-radius:5px;
+}

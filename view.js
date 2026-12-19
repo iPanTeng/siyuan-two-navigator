@@ -3,7 +3,8 @@ const {keySelection}=require('./hotkeys')
 const {bindRowDrag}=require('./drag')
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=require('./preferences')
 const {moveIndex}=require('./moves')
-const {treeIcon,visiblePins}=require('./native-display')
+const {treeIcon,visiblePins,watchImageReadiness}=require('./native-display')
+const {treeEntry,toolboxGlyph}=require('./notebook-color')
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=require('./tree')
 const {bindShortcutDrag}=require('./shortcuts')
 const {describeTarget}=require('./folders')
@@ -411,10 +412,11 @@ function mount(root,rows,actions={}){
     if(e.key==='Escape'){e.preventDefault();clearFilter();draw();restore();$('[data-act=search]').focus()}
     if(e.key==='Enter'){e.preventDefault();noteList.querySelector('.label')?.click()}
   }
-  function path(id){
+  function locateRow(id){
     const row=find(id)
-    return row?documentLocation(row,find,'  /  ').label:''
+    return row?documentLocation(row,find,'  /  '):null
   }
+  function path(id){return locateRow(id)?.label||''}
   function iconFor(row){
     const icon=treeIcon(row,live?window.siyuan:null)
     const fallback=live&&document.getElementById(icon.symbol)
@@ -424,15 +426,7 @@ function mount(root,rows,actions={}){
     if(icon.text)return '<span class="sy-emoji" aria-hidden="true">'+safe(icon.text)+'</span>'
     return '<span class="sy-image" aria-hidden="true"><img alt="" draggable="false" loading="lazy" src="'+safe(icon.src)+'">'+fallback+'</span>'
   }
-  function imageFailed(event){
-    const img=event.target
-    if(img.matches?.('.sy-image > img')){
-      const fallback=img.nextElementSibling
-      if(fallback)img.parentElement.replaceWith(fallback)
-      else img.parentElement.remove()
-    }
-  }
-  root.addEventListener('error',imageFailed,true)
+  const stopImages=watchImageReadiness(root)
   let pins=live?undefined:[],pinsCollapsed=false,marking=false,saving=null,disposed=false
   let fixedIds=new Set(),browseMode='normal',browsing=false
   function markTools(){
@@ -540,8 +534,14 @@ function mount(root,rows,actions={}){
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
     const icon=iconFor(r)
-    return '<div class="level" style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
-    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(path(r.id))+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
+    const location=locateRow(r.id)
+    // Use the real notebook even when search, pins or placement hide a parent.
+    const glyph=live?' data-toolbox-glyph="'+toolboxGlyph(r)+'"'+(r.icon?' data-custom-icon':''):''
+    const source=live&&location&&actions.iconSource?.(location)
+    const entry=live&&location?' data-nav-entry="'+safe(treeEntry(r))+'" data-nav-book="'+safe(location.book)+'"'+
+      (source?' data-nav-source="'+safe(source)+'"':''):''
+    return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
+    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   const visibleIds=new Map()
   function visible(id){
@@ -598,6 +598,7 @@ function mount(root,rows,actions={}){
     const dir=find(s.dir),current=find(s.open)
     const prior=root.dataset.hidden
     root.dataset.hidden=s.hidden
+    if(live)root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
     root.dataset.density=prefs.options.density
     const navPane=$('.nav'),listPane=$('.list')
     navPane.inert=!shownPage(s.hidden,'left')
@@ -1040,6 +1041,11 @@ function mount(root,rows,actions={}){
     }
   })
   function preferencesChanged(prev){
+    // A tint-only change must not replace focused nodes or clear multiselect.
+    if(live&&prev.purpleSelection!==prefs.options.purpleSelection){
+      root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
+      if(Object.keys(prev).every(k=>k==='purpleSelection'||prev[k]===prefs.options[k]))return
+    }
     titleGate.cancel()
     if(prev.density!==prefs.options.density){
       // Anchor the same visible row, including when headings or a search are present.
@@ -1241,12 +1247,13 @@ function mount(root,rows,actions={}){
     titleInput()
     input.onkeydown=null
     observer.disconnect()
-    root.removeEventListener('error',imageFailed,true)
+    stopImages()
     root.removeEventListener('contextmenu',context)
     root.removeEventListener('pointerdown',guardTurn,true)
     root.removeEventListener('click',guardTurn,true)
     root.removeEventListener('keydown',cancelKey,true)
     root.removeEventListener('click',click)
+    if(live)root.removeAttribute('data-purple-selection')
     root.replaceChildren()
   }
   dispose.navigationRevision=revision

@@ -82,10 +82,10 @@ function setupFolderActions(plugin,scope){
     notify:message=>showMessage(escapeNavMessage(message),4000),
     refresh:refreshAfterWrite
   })
-  const look=appearanceStore(scope,plugin,()=>available()&&orderReady()&&!ui.occupied(),()=>{
+  const look=appearanceStore(scope,plugin,()=>available()&&orderReady()&&!ui.occupied(),external=>{
     if(!active)return
-    painters.forEach(fn=>fn())
-    refreshAfterWrite()
+    painters.forEach(fn=>fn(external))
+    if(!external)refreshAfterWrite()
   },request)
   // A browser may start with no workspace path and no notebooks, even
   // closed ones. Bind once, to the same full list used on the next start.
@@ -263,6 +263,13 @@ function attachDock(plugin,element){
     iconKey=next
     view.repaint()
   }
+  // Reuse the host-icon repaint guard for storage changes from other windows.
+  // Do not interrupt a gesture or reload the document tree for a colour change.
+  function paintAppearance(external){
+    if(!external)return view.repaint()
+    iconKey=null
+    syncIcons()
+  }
   function scheduleIcons(){
     clearTimeout(iconTimer)
     iconTimer=setTimeout(syncIcons,600)
@@ -294,13 +301,13 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,
         open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
-      folders.painters.add(view.repaint)
+      folders.painters.add(paintAppearance)
       view.sortStatus(folders.moves.status())
     }else{
       if(!sameTree)folders.moves.invalidate(rows)
@@ -489,7 +496,7 @@ function attachDock(plugin,element){
     folders.listeners.delete(afterWrite)
     folders.sortListeners.delete(sorted)
     observer.disconnect()
-    folders.painters.delete(view?.repaint)
+    folders.painters.delete(paintAppearance)
     view?.()
     root.remove()
   }

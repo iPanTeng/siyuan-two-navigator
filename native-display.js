@@ -77,4 +77,46 @@ function nativeEmojiOptions(groups){
   }
   return result
 }
-module.exports={iconSettings,treeIcon,navigatorIcon,visiblePins,nativeEmojiOptions}
+// A pending lazy image still occupies its grid cell, so the browser can
+// load it after a mask disappears. Switch both layers with one attribute.
+function watchImageReadiness(root){
+  const selector='.sy-image > img'
+  const pending=new WeakMap()
+  let disposed=false
+  function reset(img){
+    pending.delete(img)
+    delete img.dataset.navReady
+  }
+  async function ready(img){
+    if(disposed||!root.contains(img)||!img.matches?.(selector))return
+    if(!img.complete||!img.naturalWidth||!img.naturalHeight)return
+    const ticket={src:img.src,current:img.currentSrc}
+    pending.set(img,ticket)
+    try{await img.decode()}catch{return}
+    if(disposed||pending.get(img)!==ticket||!root.contains(img)||!img.matches(selector))return
+    if(img.src===ticket.src&&img.currentSrc===ticket.current&&img.complete&&img.naturalWidth&&img.naturalHeight)
+      img.dataset.navReady='true'
+  }
+  function loaded(event){ready(event.target)}
+  function failed(event){
+    if(event.target.matches?.(selector))reset(event.target)
+  }
+  const changes=new root.ownerDocument.defaultView.MutationObserver(records=>{
+    for(const img of new Set(records.map(record=>record.target))){
+      if(!img.matches(selector))continue
+      reset(img)
+      ready(img)
+    }
+  })
+  changes.observe(root,{subtree:true,attributes:true,attributeFilter:['src','srcset']})
+  root.addEventListener('load',loaded,true)
+  root.addEventListener('error',failed,true)
+  for(const img of root.querySelectorAll(selector))ready(img)
+  return ()=>{
+    disposed=true
+    changes.disconnect()
+    root.removeEventListener('load',loaded,true)
+    root.removeEventListener('error',failed,true)
+  }
+}
+module.exports={watchImageReadiness,iconSettings,treeIcon,navigatorIcon,visiblePins,nativeEmojiOptions}
