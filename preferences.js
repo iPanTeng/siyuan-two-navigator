@@ -1,7 +1,7 @@
 // Only display preferences, document IDs and numeric offsets belong here.
 const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题降序'}
 function optionsFor(value={}){
-  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
+  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true,replayWelcome:false}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
   return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
@@ -30,59 +30,12 @@ function layoutScope(path,books){
   const first=(books||[]).map(b=>b.id).filter(id=>/^\d{14}-[a-z0-9]{7}$/.test(id)).sort()[0]
   return first?'book-'+first:null
 }
-// SiYuan's data/storage/local.json is independent of the renderer port.
-// onload may precede the host cache, so read the kernel before mounting.
-// Only an explicit density choice (or a legacy compact value) goes here.
-function workspaceDensity(siyuan,request,notify){
-  const key='siyuan-two-navigator-density-v1'
-  let tail=Promise.resolve(),revision=0,disposed=false,initial=siyuan.storage?.[key],loaded=false
-  return {
-    async load(){
-      let timer
-      try{
-        const data=await Promise.race([
-          request('/api/storage/getLocalStorage',{}),
-          new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('density timeout')),2000)})
-        ])
-        if(!data||typeof data!=='object'||Array.isArray(data))throw Error('invalid local storage')
-        initial=data[key]
-        loaded=true
-      }catch{
-        initial=siyuan.storage?.[key]
-        if(!disposed)notify?.('未能读取思源行高设置，本次使用窗口内的设置。')
-      }finally{clearTimeout(timer)}
-    },
-    read(){
-      if(initial==='compact'||initial==='standard')return initial
-    },
-    save(val,migration=false){
-      const ticket=++revision
-      tail=tail.then(async()=>{
-        if(disposed)return
-        const app=siyuan.ws?.app?.appId
-        if(!app||siyuan.config.readonly||siyuan.isPublish){
-          if(migration)return
-          throw Error('local storage unavailable')
-        }
-        if(migration&&(!loaded||initial!=null||siyuan.storage?.[key]!=null))return
-        await request('/api/storage/setLocalStorageVal',{app,key,val})
-        // Only the host may update its cross-window cache. A late receipt
-        // must not overwrite a newer preference from another renderer.
-        if(!disposed)initial=val
-      }).catch(()=>{
-        if(!disposed&&ticket===revision)notify?.('行高未保存到思源工作空间，重新打开后请核对。')
-      })
-      return tail
-    },
-    dispose(){disposed=true}
-  }
-}
-function createPreferences(workspace,io,notify,preview=false,density,choices){
+function createPreferences(workspace,io,notify,preview=false,density,choices,db){
   const keyFor=workspace=>preview?'two-nav-horizontal-v3':'siyuan-two-navigator/layout-v2/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
   try{
-    if(workspace===null)throw Error('No workspace identity')
-    io??=window.localStorage
+    if(db||!preview&&!io||workspace===null)throw Error('No workspace identity')
+    if(preview)io??=window.localStorage
     const saved=io.getItem(key)
     raw=saved?JSON.parse(saved):{layout:JSON.parse(io.getItem(preview?'two-nav-horizontal-v2':'siyuan-two-navigator/layout-v1')||'{}')}
   }catch{}
@@ -91,9 +44,6 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
   const initialOptions=optionsFor(raw?.options)
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
   if(preview)density=undefined
-  const savedDensity=density?.read()
-  if(savedDensity)initialOptions.density=savedDensity
-  else if(raw?.options?.density==='compact')density?.save('compact',true)
   const listeners=new Set()
   const store={
     choices,options:initialOptions,layout:raw?.layout||{},listeners,
@@ -101,7 +51,7 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       if(workspace||preview||!next)return
       workspace=next
       key=keyFor(next)
-      try{io??=window.localStorage}catch{}
+      try{if(preview)io??=window.localStorage}catch{}
     },
     save(data,changed=new Set()){
       store.layout=layoutFor(data,store.options)
@@ -126,7 +76,7 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       catch{if(!warned){warned=true;notify?.('本机存储不可用，本次设置仅在当前窗口生效。')}}
     },
     followNative(){
-      if(!preview&&store.options.sort!=='native')store.apply({...store.options,sort:'native'})
+      if(!preview&&store.options.sort!=='native')return store.apply({...store.options,sort:'native'})
     },
     apply(value,intent){
       const previous=store.options
@@ -136,7 +86,6 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       if(intent==='density')changed.add('density')
       if(intent==='reset'||value&&Object.keys(value).length===0)Object.keys(store.options).forEach(k=>changed.add(k))
       store.save(store.layout,changed)
-      if(changed.has('density'))density?.save(store.options.density)
       if(redraw)for(const fn of listeners)fn(previous)
     },
     open(){
@@ -152,9 +101,11 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
         (choices?'<label>默认目录层级<input name="depth" type="number" min="0" step="1" required></label>'+
           '<small>从笔记本下第一级算起。0 表示仅手动指定。已有手动选择始终优先。</small>':'')+
         '<label>笔记列表排序<select name="sort">'+sortOptions()+'</select></label>'+
-        (preview?'':'<small>标题排序只改变双栏显示。用中栏按钮打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。</small>')+
+        (preview?'':'<small>设置保存在当前思源工作空间。旧浏览器偏好需要重新设置。</small><small>标题排序只改变双栏显示。用中栏按钮打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。</small>')+
         Object.entries(fields).map(([name,title])=>'<label><input type="checkbox" name="'+name+'">'+title+'</label>').join('')+
-        '<small>这里的选项只影响本机的 Two Navigator。搜索结果和标题排序下暂停笔记拖拽。关闭记忆并保存会清除对应记录。</small>'+
+        '<small>这里的选项只影响本机的 Two Navigator。搜索结果和标题排序下暂停笔记拖拽。关闭记忆后再开启，从默认位置开始。</small>'+
+        (db?'<label><input type="checkbox" name="replayWelcome">重置教程</label>'+
+          '<small>导航已打开时，保存后立即重看。否则下次点 N 打开时显示。点「知道了」或按 Esc 后自动关闭开关。</small>':'')+
         '<div class="two-nav-actions"><button>恢复默认</button><button>取消</button><button class="primary">保存</button></div>'
       const depth=box.querySelector('input[name="depth"]')
       const sort=box.querySelector('select'),inputs=[...box.querySelectorAll('input[type="checkbox"]')]
@@ -163,31 +114,124 @@ function createPreferences(workspace,io,notify,preview=false,density,choices){
       function fill(opts){if(sort)sort.value=opts.sort;for(const input of inputs)input.checked=opts[input.name]}
       fill(store.options)
       const [reset,cancel,save]=box.querySelectorAll('button')
-      reset.onclick=()=>{resetDensity=true;fill(optionsFor());if(depth)depth.value=String(choices.defaultDepth)}
+      const snapshot=store.snapshot?.()
+      // Only this dialog's own request survives partial saves and late receipts.
+      // Receiving a checked value from a peer must never start a replay.
+      let replay=null
+      const replayInput=inputs.find(el=>el.name==='replayWelcome')
+      if(replayInput)replayInput.onchange=()=>{if(!replayInput.checked)replay=null}
+      let refreshLocks=()=>{}
+      if(snapshot){
+        const fields=[...inputs,...(sort?[sort]:[]),...(depth?[depth]:[])]
+        const get=el=>el===sort?sort.value:el===depth?depth.valueAsNumber:el.checked
+        const name=el=>el===sort?'sort':el===depth?'depth':el.name
+        const show=(el,k)=>{
+          const current=k==='depth'?choices.depth:store.options[k]
+          if(el===depth){depth.value=String(current);snapshot.depth=current}
+          else{
+            if(el===sort)sort.value=current
+            else el.checked=current
+            snapshot.values[k]=current
+          }
+          const key=store.keyFor(k)
+          snapshot.basis[key]=db.read(key)
+        }
+        // A timeout frees the dialog, but the unfinished key remains owned
+        // by its first request. Its late reply cannot erase a subsequent edit.
+        const watching=new Map()
+        refreshLocks=()=>{
+          if(dialog!==box||save.disabled||snapshot.session!==db.session())return
+          reset.disabled=false
+          for(const el of fields){
+            const key=store.keyFor(name(el)),task=db.settled(key)
+            el.disabled=!!task
+            if(!task)continue
+            reset.disabled=true
+            if(watching.get(key)===task)continue
+            watching.set(key,task)
+            task.finally(()=>{
+              if(watching.get(key)!==task)return
+              watching.delete(key)
+              refreshLocks()
+              if(dialog===box)store.updateDialog?.()
+            })
+          }
+        }
+        snapshot.accept=(field,value,state)=>{
+          const input=fields.find(el=>name(el)===field)
+          if(field==='replayWelcome'&&replay){
+            replay=state==='confirmed'&&value&&input?.checked&&store.options.replayWelcome?'ready':null
+          }
+          if(input&&get(input)===value)show(input,field)
+        }
+        let lastReplay=store.options.replayWelcome
+        store.updateDialog=()=>{
+          if(dialog!==box||snapshot.session!==db.session())return
+          if(lastReplay&&!store.options.replayWelcome)replay=null
+          lastReplay=store.options.replayWelcome
+          if(save.disabled||resetDensity)return
+          for(const el of fields){
+            const k=name(el)
+            if(get(el)===(k==='depth'?snapshot.depth:snapshot.values[k]))show(el,k)
+          }
+        }
+      }
+      refreshLocks()
+      reset.onclick=()=>{replay=null;resetDensity=true;fill(optionsFor());if(depth)depth.value=String(choices.defaultDepth)}
       cancel.onclick=()=>box.close()
-      save.onclick=()=>{
-        if(depth){
-          const value=depth.valueAsNumber
-          if(!depth.reportValidity()||!Number.isSafeInteger(value)||value<0){
-            notify?.('目录层级应为非负整数。')
+      const controls=[...inputs,sort,depth,save,cancel,reset].filter(Boolean)
+      box.oncancel=event=>{if(save.disabled)event.preventDefault()}
+      save.onclick=async()=>{
+        if(save.disabled||dialog!==box)return
+        if(snapshot&&snapshot.session!==db.session()){notify?.('连接已变化，请重新打开设置。');return}
+        const editDepth=depth&&!depth.disabled
+        const level=depth?.valueAsNumber
+        if(editDepth&&(!depth.reportValidity()||!Number.isSafeInteger(level)||level<0)){
+          notify?.('目录层级应为非负整数。')
+          return
+        }
+        const value={sort:sort?.value,density:resetDensity?'standard':(snapshot?.values.density??store.options.density)}
+        if(sort?.disabled)delete value.sort
+        for(const input of inputs)if(!input.disabled)value[input.name]=input.checked
+        if(value.replayWelcome===false)replay=null
+        if(value.replayWelcome===true&&snapshot?.values.replayWelcome===false)replay='saving'
+        for(const el of controls)el.disabled=true
+        try{
+          if(editDepth&&level!==(snapshot?snapshot.depth:choices.depth)){
+            if(!await store.changeDepth(level,snapshot))return
+            if(snapshot)snapshot.depth=level
+          }
+          if(dialog!==box||box.isConnected===false||box.open===false)return
+          const saved=await store.apply(value,resetDensity?'reset':undefined,snapshot)
+          if(saved===false||dialog!==box||box.isConnected===false||box.open===false)return
+          if(replay&&db.busy(store.keyFor('replayWelcome'))){
+            notify?.('重置教程仍在等待保存回执，请稍后再保存。')
             return
           }
-          if(value!==choices.depth&&!store.changeDepth(value))return
+          if(replay==='ready'&&saved===true&&replayInput.checked&&store.options.replayWelcome&&store.onReplaySaved?.(box)){
+            // The guide now owns the live modal and its close handlers.
+            store.updateDialog=null
+            dialog=null
+            return
+          }
+          box.close()
+        }finally{
+          if(dialog===box){
+            for(const el of controls)el.disabled=false
+            refreshLocks()
+            store.updateDialog?.()
+          }
         }
-        const value={sort:sort?.value,density:resetDensity?'standard':store.options.density}
-        for(const input of inputs)value[input.name]=input.checked
-        box.close()
-        store.apply(value,resetDensity?'reset':undefined)
       }
-      box.onclose=()=>box.remove()
+      box.onclose=()=>{if(dialog===box)store.updateDialog=null;box.remove()}
       document.body.append(box)
       box.showModal()
     },
-    dispose(){choices?.dispose();density?.dispose();dialog?.remove();listeners.clear()}
+    dispose(){store.updateDialog=null;choices?.dispose();dialog?.remove();listeners.clear()}
   }
   return store
 }
 function sortOptions(){
   return Object.entries(navigatorSorts).map(([key,title])=>'<option value="'+key+'">'+title+'</option>').join('')
 }
-module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,workspaceDensity,createPreferences}
+module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,createPreferences}

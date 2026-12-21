@@ -1,12 +1,15 @@
+const kit=require('./navigator-store')
+const {id,native,validate,attachSettings}=require('./workspace-settings')
 const {iconSettings}=require('./native-display')
-const {createWelcome}=require('./welcome')
+const {createWelcome,bindWelcomeOpen}=require('./welcome')
+const dockType='TwoNavigatorDock'
 const {notebookAction}=require('./notebook')
 const {workspaceChoices}=require('./choices')
 const {projectPlacement}=require('./document-tree')
 const {createHost,readNavigation,readRecovery,latestReads,serialOpener,metadataSorts,removalAudit,bindChanges,bindLocator}=require('./host')
 const {bindMoveCommands}=require('./hotkeys')
 const {escapeNavMessage,folderUI}=require('./folder-ui')
-const {layoutScope,createPreferences,workspaceDensity}=require('./preferences')
+const {layoutScope,createPreferences,optionsFor,layoutFor}=require('./preferences')
 const {createMoveService,createSortQueue}=require('./moves')
 const {createMoveHistory,createHierarchyWriter}=require('./hierarchy-service')
 const {createShortcutStore}=require('./shortcuts')
@@ -29,9 +32,9 @@ async function request(url,body){
 function setupFolderActions(plugin,scope){
   let active=true,delayed
   const pendingViews=new Set()
-  const listeners=new Set(),sortListeners=new Set(),shortcuts=createShortcutStore(scope)
+  const listeners=new Set(),sortListeners=new Set(),shortcuts=createShortcutStore(scope,null,plugin.workspace)
   let menuEpoch=0
-  const editable=()=>active&&!window.siyuan.config.readonly&&!window.siyuan.isPublish
+  const editable=()=>active&&plugin.workspace.editable()
   const notebook=notebookAction({Dialog,request,maxTitle:Constants?.SIZE_TITLE,
     canWrite:()=>editable()&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
     refresh:books=>{bindWorkspace(books);refreshAfterWrite()},notify:text=>showMessage(text,4200)})
@@ -145,9 +148,9 @@ function setupFolderActions(plugin,scope){
       return false
     }
     if(target.kind!=='book'){
-      const remove=shortcuts.has(target.id)
-      edit.shortcut={label:remove?'从快捷方式移除':'添加到快捷方式',icon:'iconStar',click(){
-        try{if(remove)shortcuts.remove(target.id);else shortcuts.add(target.id)}
+      const remove=shortcuts.has(target.id),base=shortcuts.version?.()
+      edit.shortcut={label:remove?'从快捷方式移除':'添加到快捷方式',icon:'iconStar',async click(){
+        try{if(remove)await shortcuts.remove(target.id,base);else await shortcuts.add(target.id,base)}
         catch(error){showMessage(escapeNavMessage(error.message),4000,'error')}
       }}
     }
@@ -160,17 +163,22 @@ function setupFolderActions(plugin,scope){
     menu.open({x,y})
     if(accent)menu.element?.querySelectorAll?.('.b3-menu__item').forEach(n=>n.classList.add('two-nav-command'))
   }
-  plugin.prefs.changeDepth=value=>{
+  plugin.prefs.changeDepth=async (value,snapshot)=>{
     if(!active||notebook.occupied()||!orderReady()||marker.busy()||ui.occupied()||look.occupied()){
       showMessage('请完成当前操作或核对文档树后再调整目录层级。')
       return false
     }
     ++menuEpoch
     moves.invalidate()
-    plugin.prefs.choices.set('depth',value)
-    for(const fn of listeners)fn(null,null,[],value)
+    if(!await plugin.prefs.choices.set('depth',value,snapshot)||!active)return false
     return true
   }
+  const stopDepth=plugin.workspace.subscribe(keys=>{
+    if(!active||!keys.has(native[1]))return
+    ++menuEpoch
+    moves.invalidate()
+    for(const fn of listeners)fn(null,null,[],getDepth())
+  })
   plugin.eventBus.on('open-menu-doctree',nativeMenu)
   return {
     treeMenu:typeof openDocTreeMenu==='function'?treeMenu:null,
@@ -189,7 +197,9 @@ function setupFolderActions(plugin,scope){
     },
     dispose(){
       active=false
+      stopDepth()
       notebook.dispose()
+      shortcuts.dispose?.()
       look.dispose()
       painters.clear()
       removals.dispose()
@@ -263,12 +273,10 @@ function attachDock(plugin,element){
     iconKey=next
     view.repaint()
   }
-  // Reuse the host-icon repaint guard for storage changes from other windows.
-  // Do not interrupt a gesture or reload the document tree for a colour change.
-  function paintAppearance(external){
-    if(!external)return view.repaint()
-    iconKey=null
-    syncIcons()
+  function paintAppearance(change){
+    if(disposed||!view)return
+    if(change)view.paintLooks(change)
+    else view.repaint()
   }
   function scheduleIcons(){
     clearTimeout(iconTimer)
@@ -301,14 +309,17 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,
+        iconSource:folders.look.iconSource,iconInk:folders.look.iconInk,
+        markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
-        prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,
+        prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,restored:locator.restored,
         open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
       folders.painters.add(paintAppearance)
       view.sortStatus(folders.moves.status())
+      plugin.welcomeOpen?.schedule()
     }else{
       if(!sameTree)folders.moves.invalidate(rows)
       view.update(rows,sameTree,passiveMove)
@@ -393,7 +404,7 @@ function attachDock(plugin,element){
       if(lastRows){
         const selected=view?.currentItem?.()
         render(projectPlacement(lastRows.map(r=>({...r})),depth))
-        if(selected&&view?.find(selected))view.reveal(selected,false,false,'created')
+        if(selected&&view?.find(selected))view.reveal(selected,false,false,'depth')
       }
     }
     const instant=confirmedIds.length>0
@@ -477,11 +488,12 @@ function attachDock(plugin,element){
     if(showing!==visible){
       visible=showing
       if(visible){locator.sync();refresh()}
-      else{reads.cancel();pinReads.cancel();dirty=force=true}
+      else{plugin.welcomeOpen?.cancel();reads.cancel();pinReads.cancel();dirty=force=true}
     }
   })
   observer.observe(root)
   const destroy=()=>{
+    plugin.welcomeOpen?.cancel()
     disposed=true
     clearTimeout(iconTimer)
     doc.removeEventListener('change',scheduleIcons,true)
@@ -501,30 +513,37 @@ function attachDock(plugin,element){
     root.remove()
   }
   destroy.keyTarget=e=>visible&&!disposed&&folders.moves.status().pending===0?view?.keyTarget(e):null
+  destroy.isVisible=()=>!disposed&&root.isConnected&&root.clientWidth>0&&root.clientHeight>0&&
+    (root.checkVisibility?.({visibilityProperty:true,opacityProperty:true})??true)
+  destroy.isReady=()=>!!view
   return destroy
 }
 
 module.exports=class SiYuanNavigator extends Plugin{
   openSetting(){this.prefs?.open()}
-  onLayoutReady(){this.layoutReady=true;this.welcome?.show()}
   async onload(){
-    let scope=layoutScope(window.siyuan.config.system.workspaceDir)
-    if(!scope){
-      try{scope=layoutScope('',(await request('/api/notebook/lsNotebooks',{})).notebooks)}
-      catch{scope=layoutScope('',window.siyuan.notebooks)}
-      if(this.stopped)return
-    }
+    const scope=layoutScope(window.siyuan.config.system.workspaceDir)
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    // Density and the three new workspace settings share one startup read.
-    let initial=request('/api/storage/getLocalStorage',{})
-    const storage=(url,data)=>initial&&url==='/api/storage/getLocalStorage'?initial:request(url,data)
-    const density=workspaceDensity(window.siyuan,storage,warn)
-    const choices=workspaceChoices(window.siyuan,storage,'siyuan-two-navigator',2,warn)
-    await Promise.all([density.load(),choices.load()])
-    initial=null
-    if(this.stopped){density.dispose();choices.dispose();return}
-    this.prefs=createPreferences(scope,undefined,warn,false,density,choices)
-    this.welcome=createWelcome(document,choices,'siyuan-two-navigator')
+    const workspace=this.workspace=kit.createNavigatorStore({id,native,validate,request,bus:this.eventBus,
+      appId:()=>window.siyuan.ws?.app?.appId,canWrite:()=>!this.stopped&&kit.writable(window.siyuan),notify:warn})
+    try{await workspace.load()}catch{warn('未能读取工作空间设置，请重新打开设置核对。')}
+    if(this.stopped)return
+    const choices=workspaceChoices(workspace,2,warn)
+    const prefs=this.prefs=createPreferences(scope,undefined,warn,false,undefined,choices,workspace)
+    attachSettings(workspace,prefs,optionsFor,layoutFor,warn)
+    const open=prefs.open
+    prefs.beforeEdit=async()=>{
+      try{await workspace.refresh(workspace.available()?prefs.editKeys:undefined);return !this.stopped}
+      catch{warn('未能更新设置。请检查工作空间后重试。');return false}
+    }
+    prefs.open=async()=>{if(await prefs.beforeEdit())open()}
+    const armWelcome=()=>{
+      this.welcomeOpen?.dispose()
+      this.welcomeOpen=this.welcome.wanted()
+        ?bindWelcomeOpen(window,id+dockType,this.panels,this.welcome.show):null
+    }
+    this.welcome=createWelcome(document,choices,'siyuan-two-navigator',prefs,armWelcome)
+    prefs.onReplaySaved=box=>!this.stopped&&this.welcome.wanted()&&this.welcomeOpen?.replayVisible(box)
     const owner=this
     this.panels=new Map()
     this.folderActions=setupFolderActions(this,scope)
@@ -532,7 +551,7 @@ module.exports=class SiYuanNavigator extends Plugin{
       message=>showMessage(escapeNavMessage(message),4000))
     this.addIcons('<symbol id="iconTwoNavigator" viewBox="0 0 32 32"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M26 24V3H9a4 4 0 0 0-4 4v18a4 4 0 0 0 4 4h18M5 27a4 4 0 0 1 4-3h17M10 3v21M15 19V9l7 10V9"/></symbol>')
     this.addDock({
-      type:'TwoNavigatorDock',
+      type:dockType,
       config:{position:'LeftTop',size:{width:540,height:0},icon:navigatorSymbol,title:navigatorMenuLabel,show:false},
       data:{},
       init(){
@@ -545,15 +564,17 @@ module.exports=class SiYuanNavigator extends Plugin{
         owner.panels?.delete(this.element)
       }
     })
-    if(this.layoutReady)this.welcome.show()
+    armWelcome()
   }
   onunload(){
     this.stopped=true
+    this.welcomeOpen?.dispose()
     this.welcome?.dispose()
     this.unbindMoveKeys?.()
     this.folderActions?.dispose()
     this.panels?.forEach(dispose=>dispose())
     this.prefs?.dispose()
     this.panels=null
+    return this.workspace?.close()
   }
 }

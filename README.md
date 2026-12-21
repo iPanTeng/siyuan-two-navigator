@@ -7,7 +7,8 @@ Select a folder on the left to see its notes on the right. The two panes scroll 
 ![A packing list inside the travel folder](guides/trip.png)
 
 - Drag the divider to resize the panes, or use a single pane on smaller screens.
-- Follow the active note, search titles and keep shortcuts to frequently used notes.
+- On restart, Navigator gives saved scroll positions in visible panes priority. Use the locate button in the footer to jump to the active note.
+- With automatic location enabled, Navigator follows you when you switch notes. You can also search titles and keep shortcuts to frequently used notes.
 - Right-click a note to use SiYuan’s native menu. Available commands depend on the selection and installed plugins.
 - Choose a compact or standard layout and customize icons, text and background colors.
 
@@ -27,13 +28,25 @@ These colors belong to the current workspace. Compatible versions of Two Toolbox
 
 ### Choosing a pane
 
-On first use or upgrade, unassigned documents in the first two levels below a notebook appear in the directory pane. Deeper documents appear in the notes pane. Change the depth in plugin settings or set it to 0 for manual assignment only. Empty directories stay visible. Manual assignments take priority and never move the original document.
+The first time you click the **N** sidebar button to open Navigator, a three-page guide explains the panes, folder depth and how to switch a document between panes. Startup, automatic sidebar restoration and closing the dock do not trigger it. Select **知道了** on the last page to dismiss it for this workspace. Esc closes it for now.
+
+To replay the guide, turn on **重置教程** in Two Navigator settings and save. If Navigator is visible in this window, the guide opens immediately on page one. Otherwise, it opens the next time you click **N** to open Navigator. Selecting **知道了** or pressing Esc turns the switch off automatically.
+
+By default, unassigned documents in the first two levels below a notebook appear in the directory pane. Deeper documents appear in the notes pane. Click the gear at the bottom left of Navigator, change the first setting (**默认目录层级**) and save. Set it to 0 for manual assignment only. Empty directories stay visible. Manual assignments take priority and never move the original document.
 
 Use the directory header’s More menu to create a notebook. Right-click a document to change its pane. Select “不再提示” and confirm to skip future pane confirmations in either direction. Batch detection still requires review. An unreadable placement marker is flagged in the notes pane and never repaired automatically.
 
 Avoid enabling multiple editions at once. Settings, shortcuts and folder markers are separate for each edition.
 
 Moving or sorting documents and changing icons can alter workspace data. One-step undo is available for eligible moves and sorts. Try these actions on sample notes before reorganizing a large folder.
+
+## Saving preferences
+
+These preferences stay local. Scroll positions are saved after scrolling settles. Force quitting may lose the last unsaved position.
+
+SiYuan stores colors, recent choices, shortcuts, layout and display options in the current local workspace. A new port still uses that workspace. Settings from an older browser address stay untouched and may need to be selected again. Existing SiYuan density, folder depth, welcome and pane confirmation preferences remain in use.
+
+Text and background colors are independent. For simultaneous edits to the same preference, the last valid value saved by SiYuan wins. Shortcut order is a single list. Check the current value before retrying an unconfirmed change. Turning layout memory off and back on starts that group from its default position.
 
 ## Installation
 

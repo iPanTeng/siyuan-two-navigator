@@ -4,7 +4,7 @@ const {bindRowDrag}=require('./drag')
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=require('./preferences')
 const {moveIndex}=require('./moves')
 const {treeIcon,visiblePins,watchImageReadiness}=require('./native-display')
-const {treeEntry,toolboxGlyph}=require('./notebook-color')
+const {treeEntry,toolboxGlyph,applyIconInk}=require('./notebook-color')
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=require('./tree')
 const {bindShortcutDrag}=require('./shortcuts')
 const {describeTarget}=require('./folders')
@@ -58,6 +58,15 @@ function nextHidden(hidden,action){
   }
 }
 function shownPage(hidden,side){return hidden!==side}
+// layoutFor normalizes an absent offset to zero. Check the stored fields
+// so an explicit zero counts, but a default or another folder does not.
+function hasSavedScroll({options,layout},dir,hidden){
+  if(!options.rememberScroll)return false
+  const valid=n=>Number.isFinite(n)&&n>=0
+  return (shownPage(hidden,'left')&&valid(layout?.left))||
+    (shownPage(hidden,'right')&&!!dir&&Array.isArray(layout?.positions)&&
+      layout.positions.some(row=>Array.isArray(row)&&row[0]===dir&&valid(row[1])))
+}
 function beginTitle(selected,id){
   selected.clear()
   return id
@@ -278,6 +287,93 @@ function navigationRevision(doc,signal){
   return ()=>revision
 }
 
+// Touch only the style of the live binding. Never replace a selected or dragged row.
+function paintLevelIcon(level,locate,actions){
+  const entry=level.dataset.navEntry
+  if(!entry)return
+  const location=locate(entry.slice(entry.indexOf('/')+1))
+  const source=location&&actions.iconSource?.(location)
+  if(source){
+    if(level.dataset.navSource!==source)level.dataset.navSource=source
+  }else if(level.dataset.navSource)delete level.dataset.navSource
+  applyIconInk(level.style,source&&actions.iconInk?.(source,entry))
+}
+function paintLevel(level,find,locate,actions){
+  const entry=level.dataset.navEntry
+  if(!entry)return
+  const row=find(entry.slice(entry.indexOf('/')+1))
+  if(!row||treeEntry(row)!==entry)return
+  const style=actions.style?.(row)||{}
+  level.style.setProperty('--ink',style.color||'inherit')
+  level.style.setProperty('--wash',style.background||'transparent')
+  level.querySelector('.row')?.classList.toggle('tinted',!!style.background)
+  paintLevelIcon(level,locate,actions)
+}
+
+// A burst belongs to the directory and connection where it started. Both
+// lists share one trailing timer, including when the user changes folders.
+function scrollWriter(send,clock=Date.now,arm=setTimeout,cancel=clearTimeout){
+  let timer,last=-Infinity,stamp,left
+  const right=new Map(),sources=new Map()
+  function clear(){
+    cancel(timer);right.clear();sources.clear();stamp=undefined;left=undefined
+  }
+  function flush(){
+    if(left===undefined&&!right.size)return
+    const change={},origin=stamp
+    if(left!==undefined)change.left=left
+    if(right.size)change.positions=[...right]
+    // A single drag can pause across multiple flushes. Only advance its own
+    // expected value. The detached batch retains its original conflict check.
+    for(const [dir,source] of sources){
+      if(!source.before)continue
+      if(dir===null)source.before.left=left
+      else{
+        const rows=new Map(source.before.positions||[])
+        rows.set(dir,right.get(dir))
+        source.before.positions=[...rows]
+      }
+    }
+    clear();last=clock()
+    send(change,origin)
+  }
+  function record(directory,top,origin){
+    if(!origin?.key)return
+    if(stamp&&(origin.session!==stamp.session||origin.key!==stamp.key))clear()
+    if(!stamp)stamp={...origin,before:{...origin.before}}
+    if(origin.before){
+      if(directory==null)stamp.before.left=origin.before.left
+      else{
+        const starts=new Map(stamp.before.positions||[])
+        const next=new Map(origin.before.positions||[])
+        if(next.has(directory))starts.set(directory,next.get(directory))
+        else starts.delete(directory)
+        stamp.before.positions=[...starts]
+      }
+    }
+    sources.set(directory??null,origin)
+    if(directory==null)left=top
+    else{
+      right.delete(directory);right.set(directory,top)
+      if(right.size>100){const first=right.keys().next().value;right.delete(first);sources.delete(first)}
+    }
+    cancel(timer)
+    timer=arm(flush,Math.max(160,last+2000-clock()))
+  }
+  return {record,clear,flush}
+}
+
+function scrollInput(e){
+  if(!e.isTrusted||e.ctrlKey||e.metaKey)return false
+  if(e.type==='wheel')return !!e.deltaY
+  if(e.type==='touchmove')return true
+  const list=e.currentTarget
+  if(e.type==='keydown')return ['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key)&&e.target===list
+  if(e.type!=='pointerdown'||e.target!==list||e.button!==0)return false
+  const rect=list.getBoundingClientRect()
+  return e.clientX>=rect.right-Math.max(12,list.offsetWidth-list.clientWidth)
+}
+
 function mount(root,rows,actions={}){
   const inputLife=new AbortController()
   const revision=navigationRevision(root.ownerDocument,inputLife.signal)
@@ -360,6 +456,7 @@ function mount(root,rows,actions={}){
   let leftTop=old.left||0,saveTimer,query='',searching=false
   const positions=new Map(old.positions)
   function remember(){
+    if(live)for(const list of gestures.keys())scheduleSave({currentTarget:list})
     if(s.hidden!=='left'&&navList.clientHeight)leftTop=navList.scrollTop
     if(s.hidden!=='right'&&!query&&s.dir&&noteList.clientHeight){
       positions.delete(s.dir)
@@ -368,20 +465,86 @@ function mount(root,rows,actions={}){
     }
   }
   function restore(switched=false){
+    gestures.clear()
     if(switched&&!prefs.options.rememberScroll)positions.clear()
     if(s.hidden!=='left')navList.scrollTop=leftTop
     if(s.hidden!=='right')noteList.scrollTop=query?0:positions.get(s.dir)||0
   }
-  function save(){
-    clearTimeout(saveTimer)
-    remember()
-    prefs.save({ratio:s.ratio,end:s.end,hidden:s.hidden,expanded:[...s.expanded],dir:s.dir,open:live?undefined:s.open,
-      left:leftTop,positions:[...positions]})
+  let widthGeneration
+  const scroll=scrollWriter((data,origin)=>void prefs.save(data,null,['scroll'],{scroll:origin}))
+  const gestures=new Map()
+  function cancelScroll(){gestures.clear();scroll.clear();clearTimeout(saveTimer)}
+  function layoutSnapshot(){
+    return {ratio:s.ratio,end:s.end,hidden:s.hidden||'',expanded:[...s.expanded],dir:s.dir}
   }
-  function scheduleSave(){
+  let viewBaseline=layoutSnapshot()
+  function save(mode='user'){
+    if(!live){
+      clearTimeout(saveTimer)
+      remember()
+      prefs.save({...layoutSnapshot(),open:s.open,left:leftTop,positions:[...positions]})
+      return
+    }
+    const next=layoutSnapshot(),previous=viewBaseline
+    viewBaseline=next
+    if(mode!=='user')return
+    const data={},dirty=[]
+    if(next.dir!==previous.dir&&next.dir)data.dir=next.dir
+    if(JSON.stringify(next.expanded)!==JSON.stringify(previous.expanded))data.expanded=next.expanded
+    if(Object.keys(data).length)dirty.push('tree')
+    for(const k of ['ratio','end','hidden'])if(next[k]!==previous[k])data[k]=next[k]
+    if(['ratio','end','hidden'].some(k=>Object.hasOwn(data,k)))dirty.push('width')
+    const versions=widthGeneration?{width:widthGeneration}:{}
+    if(dirty.length)void prefs.save(data,null,dirty,versions,previous)
+  }
+  function captureScroll(list){
+    const gesture=gestures.get(list)
+    if(!gesture||!prefs.options.rememberScroll||!list.clientHeight)return
+    if(list===noteList&&(query||!s.dir||gesture.dir!==s.dir))return
+    const top=list.scrollTop
+    if(gesture.top===top)return
+    gesture.top=top
+    scroll.record(list===navList?null:gesture.dir,top,gesture.stamp)
+    if(list===navList)leftTop=top
+    else{
+      positions.delete(s.dir);positions.set(s.dir,top)
+      if(positions.size>100)positions.delete(positions.keys().next().value)
+    }
+  }
+  function scheduleSave(e){
     if(!prefs.options.rememberScroll)return
-    clearTimeout(saveTimer)
-    saveTimer=setTimeout(save,160)
+    if(!live){clearTimeout(saveTimer);saveTimer=setTimeout(save,160);return}
+    const list=e.currentTarget,gesture=gestures.get(list)
+    if(!gesture)return
+    if(!gesture.drag&&Date.now()>gesture.until){gestures.delete(list);return}
+    gesture.until=Date.now()+800
+    captureScroll(list)
+  }
+  function scrollIntent(e){
+    if(!live||!prefs.options.rememberScroll||!scrollInput(e))return
+    const list=e.currentTarget
+    if(list===noteList&&(query||!s.dir))return
+    const stamp=prefs.capture('scroll'),prev=gestures.get(list)
+    // The compositor may have advanced scrollTop before the wheel handler.
+    // Compare with the last observed position, not the wheel-time reading.
+    const dir=list===noteList?s.dir:null
+    const prior=prev?.dir===dir&&prev.stamp.session===stamp.session&&prev.stamp.key===stamp.key?
+      prev.top:(dir===null?leftTop:positions.get(dir)??0)
+    gestures.set(list,{stamp,dir,top:prior,drag:e.type==='pointerdown',until:Date.now()+800})
+    captureScroll(list)
+  }
+  function finishDrag(){
+    for(const [list,g] of gestures)if(g.drag){captureScroll(list);g.drag=false;g.until=Date.now()+160}
+  }
+  function flushScroll(){
+    if(!live)return
+    for(const list of gestures.keys())scheduleSave({currentTarget:list})
+    scroll.flush()
+  }
+  function applyQuick(){
+    if(!live)return
+    root.toggleAttribute('data-nav-more',prefs.options.showMore)
+    root.toggleAttribute('data-nav-add',prefs.options.showAdd)
   }
   function projection(){
     const pinned=!query&&pins?.length?new Set(visiblePins(pins,find).filter(r=>r.kind==='note').map(r=>r.id)):null
@@ -528,8 +691,7 @@ function mount(root,rows,actions={}){
       (isDir?safe(r.title):markedTitle(r.title,query,safe))
     const style=actions.style?.(r)||{}
     const quick=(act,title,text)=>'<button class="quick" data-act="'+act+'" title="'+title+'" aria-label="'+title+'" data-id="'+safe(r.id)+'">'+text+'</button>'
-    const tools=live&&!marking?((prefs.options.showMore?quick('more','更多操作','⋮'):'')+
-      (prefs.options.showAdd?quick('add','快速新建','＋'):'')):''
+    const tools=live&&!marking?quick('more','更多操作','⋮')+quick('add','快速新建','＋'):''
     const count=isDir&&r.count?'<small>'+r.count+'</small>':''
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
@@ -538,9 +700,12 @@ function mount(root,rows,actions={}){
     // Use the real notebook even when search, pins or placement hide a parent.
     const glyph=live?' data-toolbox-glyph="'+toolboxGlyph(r)+'"'+(r.icon?' data-custom-icon':''):''
     const source=live&&location&&actions.iconSource?.(location)
-    const entry=live&&location?' data-nav-entry="'+safe(treeEntry(r))+'" data-nav-book="'+safe(location.book)+'"'+
+    const key=treeEntry(r)
+    const ink=source&&actions.iconInk?.(source,key)
+    const vars=ink?';--two-nav-icon-light:'+ink.light+';--two-nav-icon-dark:'+ink.dark:''
+    const entry=live&&location?' data-nav-entry="'+safe(key)+'" data-nav-book="'+safe(location.book)+'"'+
       (source?' data-nav-source="'+safe(source)+'"':''):''
-    return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
+    return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+vars+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
     '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   const visibleIds=new Map()
@@ -557,7 +722,55 @@ function mount(root,rows,actions={}){
       }
     }
   }
+  // Visible rows first, including pins. A source can stay the same but
+  // change shade. Rows outside the viewport pick up the new ink on scroll.
+  const recolor=new Map()
+  function paintWindow(list){
+    const levels=recolor.get(list)
+    if(!levels?.length||disposed||!list.clientHeight)return
+    const {top,bottom}=list.getBoundingClientRect()
+    let lo=0,hi=levels.length
+    while(lo<hi){
+      const mid=(lo+hi)>>>1
+      if(levels[mid].getBoundingClientRect().bottom<top-72)lo=mid+1
+      else hi=mid
+    }
+    let end=lo
+    while(end<levels.length&&levels[end].getBoundingClientRect().top<bottom+72)end++
+    for(let i=lo;i<end;i++){
+      const level=levels[i]
+      if(!level.isConnected||recolor.get(list)!==levels)continue
+      const binding=level.dataset.navEntry
+      if(levels.painted.get(level)===binding)continue
+      paintLevelIcon(level,locateRow,actions)
+      levels.painted.set(level,binding)
+    }
+  }
+  function paintLooks({looks,iconsChanged}){
+    for(const entry of looks){
+      const escaped=CSS.escape(entry)
+      for(const el of root.querySelectorAll('.level[data-nav-entry="'+escaped+'"]'))
+        paintLevel(el,find,locateRow,actions)
+      if(entry.startsWith('doc/')){
+        const id=entry.slice(4),row=find(id),style=row&&actions.style(row)
+        for(const el of root.querySelectorAll('.shortcut-row[data-key="'+CSS.escape(id)+'"]')){
+          el.style.setProperty('--ink',style?.color||'inherit')
+          el.style.setProperty('--wash',style?.background||'transparent')
+        }
+      }
+    }
+    if(!iconsChanged)return
+    for(const list of [navList,noteList]){
+      // drawList drops this cache and reorder rebuilds it in visual order.
+      const levels=recolor.get(list)||Array.from(list.querySelectorAll('.level[data-nav-entry]'))
+      levels.painted=new WeakMap()
+      recolor.set(list,levels)
+      paintWindow(list)
+    }
+  }
   function drawList(list,items,nav){
+    gestures.clear()
+    recolor.delete(list)
     if(!nav){
       fixedIds=new Set()
       list.classList.toggle('pins-unavailable',pins==null)
@@ -598,7 +811,7 @@ function mount(root,rows,actions={}){
     const dir=find(s.dir),current=find(s.open)
     const prior=root.dataset.hidden
     root.dataset.hidden=s.hidden
-    if(live)root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
+    if(live){root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection);applyQuick()}
     root.dataset.density=prefs.options.density
     const navPane=$('.nav'),listPane=$('.list')
     navPane.inert=!shownPage(s.hidden,'left')
@@ -850,7 +1063,7 @@ function mount(root,rows,actions={}){
       if(saving)return
       if(act==='shortcuts'){shortcutsCollapsed=!shortcutsCollapsed;drawShortcuts()}
       else if(act==='jump')jump(id)
-      else try{shortcuts.remove(id)}catch(err){actions.notify?.(err.message)}
+      else try{Promise.resolve(shortcuts.remove(id)).catch(err=>actions.notify?.(err.message))}catch(err){actions.notify?.(err.message)}
       return
     }
     if(act==='leave-mode'){mode('exit');return}
@@ -867,6 +1080,7 @@ function mount(root,rows,actions={}){
       actions.notebookMenu(left,bottom)
       return
     }
+    if(act==='more'&&!prefs.options.showMore||act==='add'&&!prefs.options.showAdd)return
     if(act==='mode'||act==='more'||act==='add'){
       e.stopPropagation()
       const {left,bottom}=target.getBoundingClientRect()
@@ -905,12 +1119,17 @@ function mount(root,rows,actions={}){
       const rect=target.getBoundingClientRect()
       const show=actions.modeMenu||actions.menu
       const choices=[['standard','标准'],['compact','紧凑']]
-      show?.(choices.map(([density,label])=>({
+      const open=()=>{
+        const start=prefs.snapshot?.()
+        show?.(choices.map(([density,label])=>({
         label,checked:prefs.options.density===density,
         click:()=>{
-          if(!disposed&&root.isConnected)prefs.apply({...prefs.options,density},'density')
+          if(!disposed&&root.isConnected)prefs.apply({...(start?.values||prefs.options),density},'density',start)
         }
       })),rect.left,rect.bottom)
+      }
+      if(prefs.beforeEdit)void prefs.beforeEdit().then(ok=>{if(ok&&!disposed)open()})
+      else open()
       return
     }
     if(act==='settings'){e.stopPropagation();prefs.open();return}
@@ -1026,11 +1245,11 @@ function mount(root,rows,actions={}){
       }
       size()
     }
-    grip.onpointerdown=e=>{grip.setPointerCapture(e.pointerId);grip.classList.add('drag')}
+    grip.onpointerdown=e=>{widthGeneration=prefs.capture?.('width');grip.setPointerCapture(e.pointerId);grip.classList.add('drag')}
     grip.onpointermove=e=>{
       if(grip.hasPointerCapture(e.pointerId))resize(e.clientX-root.getBoundingClientRect().left-i)
     }
-    grip.onlostpointercapture=()=>{grip.classList.remove('drag');save();resume()}
+    grip.onlostpointercapture=()=>{grip.classList.remove('drag');save();widthGeneration=undefined;resume()}
     grip.ondblclick=()=>{s.ratio=initial().ratio;s.end=initial().end;size();save()}
     grip.onkeydown=e=>{
       if(!['ArrowLeft','ArrowRight'].includes(e.key))return
@@ -1040,11 +1259,21 @@ function mount(root,rows,actions={}){
       save()
     }
   })
-  function preferencesChanged(prev){
+  function preferencesChanged(prev,changed=[]){
+    if(!changed.length&&prev.replayWelcome!==prefs.options.replayWelcome&&
+      Object.keys(prev).every(k=>k==='replayWelcome'||prev[k]===prefs.options[k]))return
+    if(changed.includes('scroll')){
+      cancelScroll()
+      positions.clear();leftTop=0
+    }
+    if(changed.length&&Object.keys(prev).every(k=>prev[k]===prefs.options[k]))return
+    if(!prefs.options.rememberScroll||prev.rememberScroll!==prefs.options.rememberScroll){cancelScroll()}
+    applyQuick()
+    if(live&&Object.keys(prev).every(k=>['showMore','showAdd'].includes(k)||prev[k]===prefs.options[k]))return
     // A tint-only change must not replace focused nodes or clear multiselect.
     if(live&&prev.purpleSelection!==prefs.options.purpleSelection){
       root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
-      if(Object.keys(prev).every(k=>k==='purpleSelection'||prev[k]===prefs.options[k]))return
+      if(Object.keys(prev).every(k=>['purpleSelection','showMore','showAdd'].includes(k)||prev[k]===prefs.options[k]))return
     }
     titleGate.cancel()
     if(prev.density!==prefs.options.density){
@@ -1055,7 +1284,7 @@ function mount(root,rows,actions={}){
       root.dataset.density=prefs.options.density
       if(row)noteList.scrollTop+=row.getBoundingClientRect().top-before
       if(Object.keys(prev).every(k=>k==='density'||prev[k]===prefs.options[k])){
-        save()
+        save('passive')
         return
       }
     }
@@ -1064,15 +1293,27 @@ function mount(root,rows,actions={}){
     anchor=null
     draw()
     if(prev.sort!==prefs.options.sort||query)noteList.scrollTop=0
-    save()
+    save('passive')
     if(prev.auto!==prefs.options.auto)actions.autoChanged?.()
   }
   prefs.listeners.add(preferencesChanged)
   navList.addEventListener('scroll',scheduleSave)
   noteList.addEventListener('scroll',scheduleSave)
-  window.addEventListener('pagehide',save)
-  const observer=new ResizeObserver(size)
+  for(const list of [navList,noteList])for(const type of ['wheel','pointerdown','touchmove','keydown'])
+    list.addEventListener(type,scrollIntent,{capture:true,passive:true,signal:inputLife.signal})
+  for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,finishDrag,{capture:true,signal:inputLife.signal})
+  window.addEventListener('pagehide',flushScroll)
+  for(const list of [navList,noteList])list.addEventListener('scroll',()=>paintWindow(list),{passive:true,signal:inputLife.signal})
+  // Collapsing shortcuts exposes rows without resizing the outer dock.
+  // Never update panel geometry in response to a list-only change.
+  const observer=new ResizeObserver(entries=>{
+    if(entries.some(e=>e.target===root)){
+      size()
+      for(const list of recolor.keys())paintWindow(list)
+    }else for(const {target} of entries)paintWindow(target)
+  })
   observer.observe(root)
+  if(live){observer.observe(navList);observer.observe(noteList)}
   root.addEventListener('contextmenu',context)
   function keyTarget(event){
     const menu=window.siyuan?.menus?.menu?.element
@@ -1102,9 +1343,24 @@ function mount(root,rows,actions={}){
   root.addEventListener('click',guardTurn,true)
   root.addEventListener('keydown',cancelKey,true)
   root.addEventListener('click',click)
+  if(old.hidden==='right')actions.cancelPending?.()
+  if(live&&prefs.options.auto&&hasSavedScroll(prefs,s.dir,s.hidden)){
+    actions.restored?.(()=>revision()===0&&prefs.options.rememberScroll,id=>{
+      // Highlight the active note without switching folders, expanding a
+      // branch or bringing an offscreen row into view.
+      if(find(id)?.kind!=='note'||locationFor(find,id)?.dir!==s.dir)return
+      s.open=id
+      if(visibleIds.has(noteList)){
+        // A late editor can arrive after the first paint. Keep the current
+        // scroll offsets, including any wheel input since mount.
+        remember()
+        draw()
+        restore()
+      }
+    })
+  }
   draw()
   restore()
-  if(old.hidden==='right')actions.cancelPending?.()
   // This fast path is only for sibling permutations. Both projected lists
   // can change, e.g. a moved note may contain a folder shown on the left.
   function reorder(nextRows){
@@ -1143,7 +1399,15 @@ function mount(root,rows,actions={}){
       }
       visibleIds.set(list,items.map(r=>r.id))
     }
-    for(const {list,top} of edits)list.scrollTop=top
+    for(const {list,top} of edits){
+      list.scrollTop=top
+      if(recolor.has(list)){
+        const levels=Array.from(list.querySelectorAll('.level[data-nav-entry]'))
+        levels.painted=new WeakMap()
+        recolor.set(list,levels)
+        paintWindow(list)
+      }
+    }
     if(root.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true})
   }
   function update(nextRows,iconsOnly=false,passiveMove=false){
@@ -1187,7 +1451,7 @@ function mount(root,rows,actions={}){
     if(previousDir!==s.dir)clearFilter()
     draw()
     if(!query)restore(previousDir!==s.dir)
-    save()
+    save('passive')
   }
   function reveal(id,auto=false,browse=false,source=auto?'auto':'manual',move=null){
     // A background editor event must not interrupt a gesture or multiselect.
@@ -1226,7 +1490,7 @@ function mount(root,rows,actions={}){
     for(const button of root.querySelectorAll('.label[aria-pressed=true]')){
       if(!button.closest('[inert]'))button.scrollIntoView({block:'nearest',inline:'nearest'})
     }
-    save()
+    save(auto||source==='depth'?'passive':'user')
     return true
   }
   function dispose(){
@@ -1235,10 +1499,10 @@ function mount(root,rows,actions={}){
     titleGate.cancel()
     animation?.cancel()
     disposed=true
-    save()
+    flushScroll();cancelScroll()
     navList.removeEventListener('scroll',scheduleSave)
     noteList.removeEventListener('scroll',scheduleSave)
-    window.removeEventListener('pagehide',save)
+    window.removeEventListener('pagehide',flushScroll)
     prefs.listeners.delete(preferencesChanged)
     if(!actions.prefs)prefs.dispose()
     drag?.dispose()
@@ -1259,6 +1523,7 @@ function mount(root,rows,actions={}){
   dispose.navigationRevision=revision
   dispose.find=find
   dispose.engaged=gesturing
+  dispose.paintLooks=paintLooks
   dispose.repaint=draw
   dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
   dispose.reveal=reveal
@@ -1280,4 +1545,4 @@ function mount(root,rows,actions={}){
   dispose.sortStatus=sortStatus
   return dispose
 }
-module.exports={mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}
+module.exports={scrollWriter,scrollInput,hasSavedScroll,paintLevel,mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}

@@ -733,7 +733,7 @@ function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,
 // Editor events can belong to a background tab. Treat them as signals only.
 function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
   frame=requestAnimationFrame,cancel=cancelAnimationFrame}){
-  let stopped=false,ticket=null,last,ignore
+  let stopped=false,ticket=null,last,ignore,waitingForEditor
   // The dock can hold focus. SiYuan's non-strict lookup then resolves the
   // most recently active visible editor tab without moving the caret.
   const current=()=>editor(false)?.protyle?.block?.rootID
@@ -741,10 +741,20 @@ function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
     if(ticket!==null)cancel(ticket)
     ticket=null
   }
+  // Restoring the current editor is not a tab switch. If the editor is late,
+  // only treat it as startup while the user has not started navigating.
+  function restored(untouched,mark){
+    if(stopped)return
+    const id=current()
+    if(id){
+      last=id
+      mark(id)
+    }else waitingForEditor={untouched,mark}
+  }
   function manual(){
     if(stopped)return
     cancelFrame()
-    ignore=null
+    waitingForEditor=ignore=null
     const id=current()
     if(!id){notify('请先打开一篇笔记。');return}
     if(reveal(id,false))last=id
@@ -756,7 +766,17 @@ function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
       ticket=null
       if(stopped||!ready()||!enabled())return
       const id=current()
-      if(!id||id===last)return
+      if(!id)return
+      if(waitingForEditor){
+        const startup=waitingForEditor
+        waitingForEditor=null
+        if(startup.untouched()){
+          last=id
+          startup.mark(id)
+          return
+        }
+      }
+      if(id===last)return
       // An in-flight openTab cannot be cancelled by choosing a notebook.
       // Discard only that late activation, never subsequent tab switches.
       const echo=ignore
@@ -778,11 +798,13 @@ function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
   // Explicit navigation and post-create selection take priority over late notifications.
   function keepSelection(opening){
     cancelFrame()
+    waitingForEditor=null
     last=current()
     ignore=opening&&opening!==last?{id:opening,until:Date.now()+5000}:null
   }
-  return {manual,sync,keepSelection,reset(){cancelFrame();last=ignore=null;sync()},dispose(){
+  return {manual,sync,keepSelection,restored,reset(){cancelFrame();waitingForEditor=last=ignore=null;sync()},dispose(){
     stopped=true
+    waitingForEditor=null
     cancelFrame()
     focusRoot?.removeEventListener('focusin',focus,true)
     for(const event of events)bus.off(event,sync)

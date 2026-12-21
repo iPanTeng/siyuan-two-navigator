@@ -251,6 +251,11 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
             return !prev||prev.placement!==undefined&&prev.placement!==r.placement
           }))throw Error('文档标记已变化，请重新选择')
         }
+        if(skip&&choices?.confirmSkip&&!await choices.confirmSkip()){
+          if(!disposed&&!task.signal.aborted&&loading===dialog)choose(null,items,action!=='unmark',false)
+          return
+        }
+        if(disposed||task.signal.aborted||loading!==dialog)return
         if(skip){
           const selection=new Set(ids)
           if(selection.size!==ids.length||new Set(items.map(r=>r.id)).size!==items.length||

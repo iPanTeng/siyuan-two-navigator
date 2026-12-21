@@ -1,7 +1,9 @@
+const {deadline}=require('./navigator-store')
+const {lookChanges}=require('./workspace-settings')
 const {escapeNavMessage}=require('./folder-ui')
 const {navigatorIcon,nativeEmojiOptions}=require('./native-display')
 const {matchesPlacement}=require('./document-tree')
-const {treeIconRules,treeEntry,locationSource,nativeSource}=require('./notebook-color')
+const {treeIconPalette,iconSheet,applyIconInk,treeEntry,locationSource,nativeSource}=require('./notebook-color')
 // Icon belongs to SiYuan. Text and background are local to this workspace.
 function appearancePrefix(scope){
   return 'siyuan-two-navigator/look/'+encodeURIComponent(scope)+'/'
@@ -36,10 +38,10 @@ function hsvToHex(h,s,v){
 }
 // Re-read the specific target, including after a lost response. A retry can
 // finish a failed local save without submitting a confirmed native icon again.
-async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon}){
+async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon,force=false,iconTouched=false,iconWrites=new Map(),readMs=3000,writeMs=5000}){
   const book=row.kind==='book'
   if(draft.background&&draft.backgroundOpacity!==undefined&&draft.backgroundOpacity!==opacityOf(draft))throw Error('背景透明度无效')
-  const local=draft.color!==original.color||washColor(draft)!==washColor(original)
+  const local=force||draft.color!==original.color||washColor(draft)!==washColor(original)
   const iconChanged=draft.icon!==(row.icon||'')
   function check(){
     if(!allowed())throw Error('当前只读或外观面板已关闭')
@@ -49,18 +51,19 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     book!==(row.id===row.book)||book!==(row.path==='/'))throw Error('目标身份不符')
   if(local&&!scope)throw Error('缺少工作空间标识')
   if([draft.color,draft.background].some(v=>v!==lookHex(v)))throw Error('颜色格式无效')
+  const lookup=(url,data)=>deadline(request(url,data),readMs)
   async function current(){
     check()
     if(book){
-      const books=await request('/api/notebook/lsNotebooks',{})
+      const books=await lookup('/api/notebook/lsNotebooks',{})
       const info=books?.notebooks?.find(b=>!b.closed&&b.id===row.id)
       if(!info||info.name!==row.title)throw Error('笔记本已变化')
       return info.icon||''
     }
-    const place=await request('/api/filetree/getPathByID',{id:row.id})
+    const place=await lookup('/api/filetree/getPathByID',{id:row.id})
     if(place?.notebook!==row.book||place.path!==row.path)throw Error('文档已移动')
     check()
-    const attrs=await request('/api/attr/getBlockAttrs',{id:row.id})
+    const attrs=await lookup('/api/attr/getBlockAttrs',{id:row.id})
     if(!attrs||typeof attrs!=='object'||Array.isArray(attrs)||attrs.id!==undefined&&attrs.id!==row.id||
       attrs.title&&attrs.title!==row.title||
       !matchesPlacement(row,attrs))throw Error('文档已变化')
@@ -68,41 +71,57 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
   }
   const icon=await current()
   check()
+  if(!iconChanged&&icon!==(row.icon||'')&&iconTouched)throw Error('图标已变化，请重新打开外观核对。')
   if(iconChanged&&icon!==draft.icon){
     if(icon!==(row.icon||''))throw Error('图标已变化，请刷新重试')
-    try{
-      if(book)await request('/api/notebook/setNotebookIcon',{notebook:row.id,icon:draft.icon})
-      else await request('/api/attr/setBlockAttrs',{id:row.id,attrs:{icon:draft.icon}})
-    }catch{/* The server may have committed before the response was lost. */}
+    if(iconWrites.has(row.id))throw Error('上次图标写入仍未确认，请稍后核对。')
+    const writing=(async()=>{
+      try{
+        if(book)await request('/api/notebook/setNotebookIcon',{notebook:row.id,icon:draft.icon})
+        else await request('/api/attr/setBlockAttrs',{id:row.id,attrs:{icon:draft.icon}})
+      }catch{/* Re-read even when the server response is lost. */}
+    })()
+    iconWrites.set(row.id,writing)
+    writing.then(()=>iconWrites.delete(row.id))
+    // Bound the dialog's wait. A pending native request still owns this icon.
+    await deadline(writing,writeMs).catch(()=>{})
     let confirmed=false
     try{confirmed=await current()===draft.icon}catch{}
     if(!confirmed)throw Error('图标结果未确认，请刷新核对。未提交本机颜色和背景。')
   }
+  check()
   if(iconChanged)confirmedIcon?.(draft.icon)
   if(local){
     try{
       check()
       const data={color:draft.color,background:draft.background}
       if(opacityOf(draft)!==100)data.backgroundOpacity=draft.backgroundOpacity
-      saveLocal(data)
+      await saveLocal(data)
     }catch{
-      throw Error((iconChanged?'图标已确认。':'')+'本机颜色和背景未保存，请检查存储或权限。')
+      throw Error((iconChanged?'图标已确认。':'')+'本机配色未全部确认，请核对后只重选未生效的项目。')
     }
   }
 }
 // Native rows are flat and virtualized. Resolve from the full occurrence
 // key, not sibling order or rendered indentation. Never retain row references.
-function nativeTreeColors(doc,hasBackground){
+function nativeTreeColors(doc,hasBackground,iconInk){
   const root=doc.documentElement,Observer=doc.defaultView?.MutationObserver
   if(!root||!Observer)return {refresh(){},dispose(){}}
   const row='li.file-tree__row[data-tree-key]',scope='.file-tree__items '+row
   const attr='data-two-nav-source',marked='li['+attr+']'
   let watching=false,disposed=false
+  function reset(node){
+    if(!node.hasAttribute(attr))return
+    node.removeAttribute(attr)
+    applyIconInk(node.style,null)
+  }
   function paint(node){
     const source=node.isConnected&&node.matches(scope)
       ?nativeSource(node.getAttribute('data-tree-key'),hasBackground):''
-    if(!source)node.removeAttribute(attr)
-    else if(node.getAttribute(attr)!==source)node.setAttribute(attr,source)
+    if(!source)return reset(node)
+    if(node.getAttribute(attr)!==source)node.setAttribute(attr,source)
+    // Even the native row that supplied the colour has no Navigator wash.
+    applyIconInk(node.style,iconInk(source))
   }
   function collect(node,batch){
     if(node.nodeType!==1)return
@@ -129,7 +148,7 @@ function nativeTreeColors(doc,hasBackground){
   function clear(){
     rows.disconnect()
     watching=false
-    for(const node of doc.querySelectorAll(marked))node.removeAttribute(attr)
+    for(const node of doc.querySelectorAll(marked))reset(node)
   }
   function refresh(){
     if(disposed)return
@@ -149,22 +168,17 @@ function nativeTreeColors(doc,hasBackground){
 }
 function appearanceStore(scope,plugin,canWrite,refresh,request){
   const {Dialog,openEmoji,openColorPicker,showMessage}=require('siyuan')
-  const key=row=>appearanceKey(scope,row)
-  const cache=new Map()
-  const style=row=>read(key(row))
-  function read(id){
-    if(!cache.has(id)){
-      let data
-      try{if(scope)data=JSON.parse(localStorage.getItem(id))}catch{}
-      cache.set(id,{color:lookHex(data?.color),background:lookHex(data?.background),backgroundOpacity:opacityOf(data)})
-    }
-    return cache.get(id)
+  const storage=plugin.workspace
+  const key=row=>'look/'+treeEntry(row)
+  function read(k){
+    const bg=storage.read(k+'/background')
+    return {color:lookHex(storage.read(k+'/text')),background:lookHex(bg?.background),backgroundOpacity:opacityOf(bg)}
   }
-  // The native tree can be visible even when the Navigator dock has never
-  // opened. Index only this workspace's saved looks, never tree DOM nodes.
+  const style=row=>read(key(row))
   let popup,session,disposed=false,sheet
-  const colors=new Map()
+  const colors=new Map(),iconWrites=new Map()
   const hasBackground=entry=>colors.has(entry)
+  const iconInk=(source,entry)=>colors.get(source)?.[source===entry?'painted':'plain']
   let native
   function removeSheet(){
     native?.dispose()
@@ -173,29 +187,31 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
     sheet=null
   }
   function updateColors(changed){
-    if(disposed||!scope)return
-    const prefix=appearancePrefix(scope)
+    if(disposed)return
+    const prefix='look/'
+    // Only share calculations within this batch. Old colours are not retained.
+    const batch=new Map()
     function update(id){
       if(!id?.startsWith(prefix))return
       const entry=id.slice(prefix.length)
-      const rules=treeIconRules(entry,washColor(read(id)))
-      if(rules)colors.set(entry,rules)
+      const palette=treeIconPalette(entry,washColor(read(id)),batch)
+      if(palette)colors.set(entry,palette)
       else colors.delete(entry)
     }
     try{
-      if(changed)update(changed)
+      if(changed){for(const id of changed)update(id)}
       else{
         colors.clear()
-        for(let i=0,n=localStorage.length;i<n;i++)update(localStorage.key(i))
+        for(const id of storage.keys())if(id.endsWith('/background'))update(id.slice(0,-11))
       }
       if(!colors.size)return removeSheet()
       if(!sheet){
         sheet=document.createElement('style')
         sheet.dataset.twoNavTreeIcons=''
+        sheet.textContent=iconSheet
         document.head.append(sheet)
       }
-      sheet.textContent=Array.from(colors.values()).join('\n')
-      native??=nativeTreeColors(document,hasBackground)
+      native??=nativeTreeColors(document,hasBackground,iconInk)
       native.refresh()
     }catch{
       colors.clear()
@@ -204,21 +220,52 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       removeSheet()
     }
   }
-  function otherWindow(event){
-    if(disposed||!scope)return
-    try{if(event.storageArea!==localStorage)return}catch{return}
-    if(event.key===null)cache.clear()
-    else if(event.key.startsWith(appearancePrefix(scope)))cache.delete(event.key)
-    else return
-    updateColors(event.key)
-    refresh(true)
-  }
   updateColors()
-  window.addEventListener('storage',otherWindow)
+  const unsubscribe=storage.subscribe(delta=>{
+    if(disposed)return
+    const looks=new Set(),backgrounds=new Set()
+    for(const k of delta)if(k.startsWith('look/')){
+      const base=k.slice(0,k.lastIndexOf('/'))
+      looks.add(base.slice(5))
+      if(k.endsWith('/background'))backgrounds.add(base)
+    }
+    if(backgrounds.size)updateColors(backgrounds)
+    if(looks.size)refresh({looks,iconsChanged:backgrounds.size>0})
+  })
+  let recentTimer,recentEpoch
+  const recent=new Map()
+  function flushRecent(){
+    clearTimeout(recentTimer)
+    const changes=Object.fromEntries(recent)
+    recent.clear()
+    if(disposed||!storage.editable(recentEpoch)||!Object.keys(changes).length)return
+    void storage.commit(changes,{merge:(_,items,prev)=>[...new Set([...items,...(prev||[])])].slice(0,10)})
+      .then(result=>{
+        if(!disposed&&Object.values(result).some(s=>s!=='confirmed'))
+          showMessage('外观已保存，未能记录最近使用的颜色或图标。')
+      })
+  }
+  function rememberApplied(colors,icons,epoch){
+    if(recentEpoch!==epoch)recent.clear()
+    recentEpoch=epoch
+    for(const [field,items] of Object.entries({colors,icons})){
+      if(!items.length)continue
+      const key='recent/'+field
+      recent.set(key,[...new Set([...items,...(recent.get(key)||[])])].slice(0,10))
+    }
+    if(!recent.size)return
+    clearTimeout(recentTimer)
+    recentTimer=setTimeout(flushRecent,160)
+  }
+  globalThis.window?.addEventListener?.('pagehide',flushRecent)
   function open(row){
     if(disposed||popup)return
-    if(!canWrite())return showMessage('当前只读或有其他操作正在进行')
-    cache.delete(key(row))
+    if(!canWrite()||!storage.editable())return showMessage('当前只读或有其他操作正在进行')
+    const epoch=storage.session(),explicit=new Set()
+    const basis=Object.fromEntries(['text','background'].map(name=>{
+      const field=key(row)+'/'+name
+      return [field,storage.read(field)]
+    }))
     const original=style(row),target={...row},draft={...original,icon:row.icon||''}
     let tab='icon',saving=false
     const box=popup=new Dialog({title:'外观设置',width:'min(610px,94vw)',
@@ -241,25 +288,9 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       parent.append(b)
       return b
     }
-    const recentKey='siyuan-two-navigator/recent-v1/'+encodeURIComponent(scope)
     function recents(){
-      let data
-      try{if(scope)data=JSON.parse(localStorage.getItem(recentKey))}catch{}
-      const list=(name,valid)=>Array.isArray(data?.[name])?[...new Set(data[name].filter(valid))].slice(0,10):[]
+      const list=(name,valid)=>(storage.read('recent/'+name)||[]).filter(valid)
       return {icons:list('icons',navigatorIcon),colors:list('colors',lookHex)}
-    }
-    function rememberApplied(){
-      if(!scope)return
-      const changed=['color','background'].filter(k=>draft[k]&&draft[k]!==original[k]).map(k=>draft[k])
-      const icons=draft.icon&&draft.icon!==row.icon?[draft.icon]:[]
-      if(!changed.length&&!icons.length)return
-      const prev=recents()
-      try{
-        localStorage.setItem(recentKey,JSON.stringify({
-          icons:[...new Set([...icons,...prev.icons])].slice(0,10),
-          colors:[...new Set([...changed,...prev.colors])].slice(0,10)
-        }))
-      }catch{showMessage('外观已保存，未能记录最近使用的颜色或图标。')}
     }
     function part(parent,tag,cls,text){
       const el=document.createElement(tag)
@@ -306,7 +337,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
         part(results,'div','caption',name)
         const grid=part(results,'div','icon-grid')
         for(const item of choices){
-          const b=btn(grid,'',()=>{draft.icon=item.value;paint();populate()})
+          const b=btn(grid,'',()=>{explicit.add('icon');draft.icon=item.value;paint();populate()})
           b.title=item.title||item.value
           b.setAttribute('aria-label',b.title)
           b.setAttribute('aria-pressed',String(item.value===draft.icon))
@@ -337,7 +368,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
         openEmoji({position:{x,y},selectedCB:value=>{
           if(disposed||popup!==box||saving||!section.contains(b))return
           if(value&&!navigatorIcon(value))return showMessage('双栏暂不支持该图标')
-          draft.icon=value||''
+          explicit.add('icon');draft.icon=value||''
           paint();populate()
         }})
       })
@@ -392,7 +423,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       const percent=bg&&part(controls,'output')
       function update(commit=true,typing=false){
         const color=hsvToHex(h,s,v)
-        if(commit)draft[field]=color
+        if(commit){explicit.add(field);draft[field]=color}
         if(!typing)hex.value=color
         hex.setCustomValidity('')
         hue.value=String(Math.round(h))
@@ -436,6 +467,37 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       }
       update(false)
     }
+    const inFlight=field=>field==='icon'?iconWrites.get(row.id):
+      storage.settled(key(row)+(field==='color'?'/text':'/background'))
+    // A dialog opened during somebody else's outstanding apply starts
+    // with its previous values. Refresh only those locked, untouched fields.
+    const inherited=new Set(['color','background'].filter(inFlight))
+    const watched=new Set()
+    function syncPending(){
+      if(disposed||popup!==box)return
+      let redraw=false
+      for(const field of inherited){
+        if(inFlight(field)||epoch!==storage.session())continue
+        inherited.delete(field)
+        const k=key(row)+(field==='color'?'/text':'/background'),fresh=style(row)
+        basis[k]=storage.read(k)
+        original[field]=draft[field]=fresh[field]
+        if(field==='background')original.backgroundOpacity=draft.backgroundOpacity=fresh.backgroundOpacity
+        explicit.delete(field)
+        if(tab===field)redraw=true
+        else paint()
+      }
+      if(redraw){draw();return}
+      const tasks=Object.keys(fields).map(inFlight).filter(Boolean)
+      section.inert=saving||!!inFlight(tab)
+      remove.disabled=section.inert
+      reset.disabled=saving||!!tasks.length
+      for(const task of tasks){
+        if(watched.has(task))continue
+        watched.add(task)
+        task.finally(()=>{watched.delete(task);syncPending()})
+      }
+    }
     function draw(){
       session?.destroy?.()
       session=null
@@ -443,6 +505,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       if(tab==='icon')iconsPanel()
       else palette(tab)
       remove.textContent='移除'+fields[tab]
+      syncPending()
       paint()
     }
     for(const [field,name] of Object.entries(fields)){
@@ -453,59 +516,87 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       b.prepend(sample)
     }
     const footer=area.querySelector('footer')
-    const remove=btn(footer,'',()=>{draft[tab]='';if(tab==='background')draft.backgroundOpacity=100;draw()})
-    btn(footer,'恢复默认',()=>{draft.icon=draft.color=draft.background='';draft.backgroundOpacity=100;draw()})
+    const remove=btn(footer,'',()=>{explicit.add(tab);draft[tab]='';if(tab==='background')draft.backgroundOpacity=100;draw()})
+    const reset=btn(footer,'恢复默认',()=>{explicit.add('icon');explicit.add('color');explicit.add('background');draft.icon=draft.color=draft.background='';draft.backgroundOpacity=100;draw()})
     btn(footer,'取消',()=>box.destroy())
     btn(footer,'应用',async()=>{
-      if(!canWrite())return showMessage('当前不可写')
+      if(saving||!canWrite()||!storage.editable(epoch))return showMessage('连接或权限已变化，请重新打开外观。')
       if(section.querySelector('input:invalid'))return section.querySelector('input:invalid').reportValidity()
-      saving=true
-      const allowed=()=>!disposed&&popup===box&&canWrite()
+      const waiting=Object.keys(fields).filter(inFlight)
+      const pendingNotice=()=>showMessage(waiting.map(k=>fields[k]).join('、')+'仍在核对中。请等待确认后再改，或取消并稍后重新打开。')
+      const base=key(row),copy={...draft},changes=lookChanges(base,original,copy,explicit)
+      for(const field of waiting){
+        if(field==='icon')copy.icon=target.icon||''
+        else{
+          delete changes[base+(field==='color'?'/text':'/background')]
+          copy[field]=original[field]
+          if(field==='background')copy.backgroundOpacity=original.backgroundOpacity
+        }
+      }
+      if(waiting.length&&!Object.keys(changes).length&&copy.icon===(target.icon||''))return pendingNotice()
+      saving=true;section.inert=true
+      const allowed=()=>!disposed&&popup===box&&canWrite()&&storage.editable(epoch)
+      const confirmed=new Set(),icons=[],initial={...original}
+      let iconChanged=false
       try{
-        await saveAppearance({row:target,scope,original,draft:{...draft},request,allowed,
-          confirmedIcon:value=>{target.icon=value},
-          saveLocal(data){
-            const current=JSON.parse(localStorage.getItem(key(row))||'{}')
-            if(lookHex(current?.color)!==original.color||washColor(current)!==washColor(original)){
-              cache.delete(key(row))
-              updateColors(key(row))
-              throw Error('本机配色已变化')
+        await saveAppearance({row:target,scope:scope||'current',original,draft:copy,request,allowed,iconWrites,
+          force:!!Object.keys(changes).length,iconTouched:explicit.has('icon')&&!waiting.includes('icon'),
+          confirmedIcon:value=>{explicit.delete('icon');target.icon=value;iconChanged=true;if(value)icons.push(value)},
+          async saveLocal(){
+            const settle=result=>{
+              if(disposed||epoch!==storage.session())return
+              const colors=[]
+              for(const [field,status] of Object.entries(result)){
+                if(status!=='confirmed'||confirmed.has(field))continue
+                confirmed.add(field)
+                const prop=field.endsWith('/text')?'color':'background'
+                if(copy[prop]&&copy[prop]!==initial[prop])colors.push(copy[prop])
+                if(popup!==box)continue
+                basis[field]=changes[field]
+                original[prop]=copy[prop]
+                if(prop==='background')original.backgroundOpacity=copy.backgroundOpacity
+                if(copy[prop]===draft[prop])explicit.delete(prop)
+              }
+              if(colors.length&&storage.editable(epoch))rememberApplied(colors,[],epoch)
             }
-            if(data.color||data.background)localStorage.setItem(key(row),JSON.stringify(data))
-            else localStorage.removeItem(key(row))
-            cache.set(key(row),data)
-            updateColors(key(row))
+            const result=await storage.saveChanged(changes,basis,{guard:allowed,lateResult:settle})
+            settle(result)
+            if(Object.values(result).includes('conflict')){
+              showMessage('另一窗口已修改外观，请重新打开后再选择。')
+              saving=false
+              box.destroy()
+              return
+            }
+            if(Object.values(result).some(v=>v!=='confirmed'))throw Error()
           }
         })
         saving=false
-        if(!disposed&&popup===box){rememberApplied();box.destroy()}
+        if(allowed()){if(waiting.length)pendingNotice();else box.destroy()}
       }catch(err){
         if(!disposed&&popup===box)showMessage(escapeNavMessage(row.label+' · '+row.id+' · '+err.message),5000,'error')
       }finally{
-        saving=false
-        if(!disposed)refresh()
+        saving=false;syncPending()
+        if(!disposed&&storage.editable(epoch)){
+          if(icons.length)rememberApplied([],icons,epoch)
+          if(iconChanged)refresh()
+        }
       }
     }).classList.add('chosen')
     draw()
   }
   return {
-    bindWorkspace(next){
-      if(disposed||scope||!next)return
-      scope=next
-      cache.clear()
-      updateColors()
-    },
-    iconSource:location=>colors.size?locationSource(location,hasBackground):'',
+    bindWorkspace(){},
+    iconSource:location=>colors.size?locationSource(location,hasBackground):'',iconInk,
     open,style(row){const data=style(row);return {color:data.color,background:washColor(data)}},
     occupied:()=>!!popup,
     dispose(){
       disposed=true
-      window.removeEventListener('storage',otherWindow)
+      clearTimeout(recentTimer);recent.clear();globalThis.window?.removeEventListener?.('pagehide',flushRecent)
+      unsubscribe()
       removeSheet()
       colors.clear()
       popup?.destroy()
       popup=null
-      cache.clear()
     }
   }
 }
