@@ -6,7 +6,7 @@ function notebookName(raw,max=512){
   return raw.trim()
 }
 
-function notebookAction({Dialog,request,canWrite,refresh,notify,maxTitle}){
+function notebookAction({Dialog,request,canWrite,token,refresh,notify,maxTitle}){
   let dialog,busy=false,disposed=false
   async function timed(url,data){
     let timer
@@ -19,6 +19,7 @@ function notebookAction({Dialog,request,canWrite,refresh,notify,maxTitle}){
   function open(){
     if(disposed||busy||dialog)return
     if(!canWrite())return notify('当前只读或正在处理其他操作，无法新建笔记本。')
+    const origin=token?.()
     const box=dialog=new Dialog({
       title:'新建笔记本',beforeClose:()=>disposed||!busy,width:'min(520px,92vw)',
       content:'<div class="b3-dialog__content"><input class="b3-text-field fn__block" aria-label="笔记本名称" placeholder="笔记本名称"></div>'+
@@ -31,7 +32,7 @@ function notebookAction({Dialog,request,canWrite,refresh,notify,maxTitle}){
     cancel.onclick=()=>{if(!busy)box.destroy()}
     submit.onclick=async()=>{
       if(disposed||busy||dialog!==box)return
-      if(!canWrite())return notify('当前无法新建笔记本，请稍后再试。')
+      if(!canWrite(origin))return notify('当前无法新建笔记本，请关闭后重试。')
       let name
       try{name=notebookName(input.value,maxTitle)}catch(error){notify(error.message);input.focus();return}
       busy=true

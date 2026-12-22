@@ -96,16 +96,17 @@ function sortRequest(plan){
   return ['/api/filetree/reorderDocs',{sourceIDs,targetID,position:'after',respectSort:false}]
 }
 
-function createMoveService({readTree,readSortScope,checkTargets,request,canWrite,relocate}){
-  const read=(plan,after=false)=>readSortScope?readSortScope(plan,guard,after):readTree(plan.book)
+function createMoveService({readTree,readSortScope,checkTargets,request,canWrite,token,relocate}){
   let running=false
-  function guard(){
-    if(!canWrite())throw Error('当前只读或插件已停用')
-  }
   async function commit(plan,confirmed=false,context){
+    const origin=token?.()
+    const read=(plan,after=false)=>readSortScope?readSortScope(plan,guard,after):readTree(plan.book)
+    function guard(){
+      if(!canWrite(origin))throw Error('当前只读或插件已停用')
+    }
     if(!plan?.allowed||!confirmed)throw Error('未确认操作')
+    if(running)throw Error('正在处理上一项操作')
     if(plan.action?.type==='hierarchy'&&relocate&&context){
-      if(running)throw Error('正在处理上一项操作')
       running=true
       try{
         return await relocate(context.rows,plan,()=>{
@@ -115,7 +116,6 @@ function createMoveService({readTree,readSortScope,checkTargets,request,canWrite
       }finally{running=false}
     }
     if(plan.action?.type!=='sort')throw Error('仅支持同级排序')
-    if(running)throw Error('正在处理上一项操作')
     running=true
     try{
       guard()
@@ -129,7 +129,7 @@ function createMoveService({readTree,readSortScope,checkTargets,request,canWrite
       try{await request(url,body)}catch{/* confirm by ID below */}
       for(let attempt=0;attempt<2;attempt++){
         if(attempt)await new Promise(resolve=>setTimeout(resolve,350))
-        if(!canWrite())break
+        if(!canWrite(origin))break
         try{if(!verifyChange(await read(fresh,true),fresh))continue}
         catch{continue}
         return
@@ -168,7 +168,7 @@ function reverseSort(rows,plan){
 
 // One writer for all docks. A visible permutation is provisional until read back.
 // No queued plan is rebased on an external edit or replayed after failure.
-function createSortQueue({commit,canWrite,paint,onError,onNotice=()=>{}}){
+function createSortQueue({commit,canWrite,token,paint,onError,onNotice=()=>{}}){
   let verified,shown,undoPlan,timer,running=false,disposed=false,blocked=false
   const jobs=[]
   let exclusive=false,ticket=null
@@ -209,8 +209,8 @@ function createSortQueue({commit,canWrite,paint,onError,onNotice=()=>{}}){
     const follow=context.current()&&revision===context.navigationRevision?.()
     paint(outcome.rows,status(),rows,{phase:'done',root:follow?context.root:null,plan})
   }
-  function guard(){
-    if(disposed||!canWrite())throw Error('当前只读或插件已停用')
+  function guard(origin){
+    if(disposed||!canWrite(origin))throw Error('当前只读或插件已停用')
     if(exclusive)throw Error('正在移动文档，请稍候')
     if(blocked)throw Error('请先刷新文档树，核对上一次排序')
   }
@@ -230,7 +230,7 @@ function createSortQueue({commit,canWrite,paint,onError,onNotice=()=>{}}){
     if(jobs.length&&rows!==shown)throw Error('目录已更新，请重新拖动')
     const next=applyPreviewChange(rows,plan,cached)
     if(!jobs.length)verified=rows
-    jobs.push({plan,next,undo})
+    jobs.push({plan,next,undo,origin:token?.()})
     shown=next
     undoPlan=null
     paint(next,status(),rows)
@@ -243,7 +243,7 @@ function createSortQueue({commit,canWrite,paint,onError,onNotice=()=>{}}){
       while(!disposed&&jobs.length){
         const job=jobs[0]
         try{
-          guard()
+          guard(job.origin)
           await commit(job.plan,true)
         }catch(error){
           if(!disposed)reject(error)

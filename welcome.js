@@ -176,17 +176,15 @@ function bindWelcomeOpen(win,type,panels,show){
 }
 
 // One owner per plugin instance, independent of dock creation/visibility.
-function createWelcome(doc,choices,id,prefs,arm){
-  let panel,shown=false,disposed=false,ownsReplay=false
-  function replayChanged(prev){
-    if(prev.replayWelcome===prefs.options.replayWelcome)return
-    // Once another window changes the switch, this dialog cannot clear it again.
-    if(panel)ownsReplay=false
-    else arm?.()
+function createWelcome(doc,choices,id,db,arm,notify){
+  let panel,shown=false,disposed=false
+  const request=()=>db?.get('tutorial')?.request
+  function replayChanged(group){
+    if(group==='tutorial'&&!panel&&!disposed)arm?.()
   }
-  prefs?.listeners.add(replayChanged)
+  db?.listeners.add(replayChanged)
   function wanted(){
-    return !disposed&&!panel&&(prefs?.options.replayWelcome||(!shown&&!choices.welcomeSeen))
+    return !disposed&&!panel&&(!!request()||(!shown&&!choices.welcomeSeen))
   }
   function dismiss(){
     if(!panel)return
@@ -196,8 +194,9 @@ function createWelcome(doc,choices,id,prefs,arm){
     old.remove()
   }
   function show(reuse){
-    if(!wanted()||(reuse&&!prefs?.options.replayWelcome))return false
-    ownsReplay=!!prefs?.options.replayWelcome
+    if(!wanted()||(reuse&&!request()))return false
+    // A later request, even from a different window, belongs to its own viewing.
+    const replay=db?.get('tutorial')
     let index=0
     const box=panel=reuse||doc.createElement('dialog')
     if(reuse)box.onclose=null
@@ -205,9 +204,13 @@ function createWelcome(doc,choices,id,prefs,arm){
       if(disposed||panel!==box)return
       dismiss()
       if(completed&&!choices.welcomeSeen)choices.set('welcomeSeen',true)
-      if(!prefs?.options.replayWelcome)return
-      if(ownsReplay)void prefs.apply({replayWelcome:false})
-      else arm?.()
+      if(!request())return
+      if(replay?.request!==request()){arm?.();return}
+      db.save('tutorial',{},replay).catch(error=>{
+        if(disposed)return
+        notify?.('教程重置开关未确认关闭。'+error.message)
+        arm?.()
+      })
     }
     box.className='two-nav-dialog two-nav-welcome'
     box.innerHTML=`<div class="wg-header"><img alt="" src="/plugins/${encodeURIComponent(id)}/icon.png">Two Navigator<span></span></div>
@@ -260,8 +263,8 @@ function createWelcome(doc,choices,id,prefs,arm){
   }
   return {show,wanted,dispose(){
     disposed=true
-    prefs?.listeners.delete(replayChanged)
+    db?.listeners.delete(replayChanged)
     dismiss()
   }}
 }
-module.exports={createWelcome,bindWelcomeOpen}
+module.exports={createWelcome,bindWelcomeOpen,icon}

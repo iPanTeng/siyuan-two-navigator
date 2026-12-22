@@ -1,7 +1,7 @@
 {
   "name": "siyuan-two-navigator",
   "author": "Pan Teng",
-  "version": "0.1.30",
+  "version": "0.1.32",
   "minAppVersion": "3.9.0",
   "backends": [
     "darwin",
@@ -40,5 +40,11 @@
     "左右分栏",
     "资源管理器"
   ],
-  "preview": "preview.png"
+  "preview": "preview.png",
+  "kernels": [
+    "darwin",
+    "windows",
+    "linux",
+    "docker"
+  ]
 }

@@ -73,15 +73,16 @@ async function collectCandidates(info,targets,action,signal,readKind){
   return items
 }
 
-function createFolderService({request,newId,canWrite,getDepth=()=>0}){
-  function check(){
-    if(!canWrite())throw Error('当前只读或插件已停用')
+function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
+  function check(origin){
+    if(!canWrite(origin))throw Error('当前只读或插件已停用')
   }
-  async function verify(row){
-    check()
+  async function verify(row,origin){
+    check(origin)
     if(row.placement==='invalid')throw Error('文档标记异常，请刷新后核对')
     const where=await request('/api/filetree/getPathByID',{id:row.id})
     if(where?.notebook!==row.book||where.path!==row.path)throw Error('文档已移动，请刷新后重选')
+    check(origin)
     const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id:row.id}),row.id)
     if(attrs['custom-hidden']==='true')throw Error('文档已隐藏，请刷新后重选')
     if(row.depthLimit!==undefined&&row.depthLimit!==getDepth())throw Error('目录层级已变化，请刷新后重选')
@@ -109,16 +110,16 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
   async function currentKind(row){return (await inspect(row)).kind}
   const conversionCandidates=(info,targets,action,signal)=>
     collectCandidates(info,targets,action,signal,inspect)
-  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true){
+  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true,origin=token?.()){
     const done=[],failed=[],skipped=[]
     const unique=[...new Map(rows.map(r=>[r.id,r])).values()]
     for(const row of unique){
       try{
         if(!['note','folder'].includes(row.kind))throw Error('只能转换文档')
         if(!alive())throw Error('导航已关闭')
-        const before=await verify(row)
+        const before=await verify(row,origin)
         if(!alive())throw Error('导航已关闭')
-        check()
+        check(origin)
         const actual=readPlacement(before)
         if(before[folderKey]===String(enabled))skipped.push(row)
         else{
@@ -128,7 +129,7 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
           catch(error){writeError=error}
           // The response can be lost after commit. Never repeat a write to find out.
           if(!alive())throw Error('导航已关闭，请核对标记')
-          const after=await verify(row)
+          const after=await verify(row,origin)
           if(after[folderKey]!==String(enabled))throw writeError||Error('标记回读与操作不符')
           done.push(row)
         }
@@ -137,8 +138,8 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
     }
     return {done,failed,skipped}
   }
-  async function createDocument(parent,title){
-    check()
+  async function createDocument(parent,title,origin=token?.()){
+    check(origin)
     title=title.trim()
     if(!title)throw Error('请输入名称')
     if(parent.kind!=='book'){
@@ -148,7 +149,7 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
     }
     const id=newId()
     if(!/^\d{14}-[a-z0-9]{7}$/.test(id))throw Error('无法生成文档 ID')
-    check()
+    check(origin)
     const row={id,parentId:parent.id,book:parent.book,title,kind:'note',count:0,
       path:parent.path.replace(/(?:\.sy|\/)$/,'')+'/'+id+'.sy',label:parent.label+' / '+title}
     row.sourceDepth=row.path.split('/').length-1
@@ -163,7 +164,7 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
       if(created?.id!==id||!(created.document||created.commitState==='committed'))throw Error('未收到创建确认')
     }catch(error){
       // A response can be lost after commit. Only accept the originally allocated ID.
-      try{await verify(row)}catch{
+      try{await verify(row,origin)}catch{
         const unknown=Error('未能确认新建结果，请先刷新核对，避免重复创建。文档 ID '+id+'。'+error.message)
         unknown.unconfirmedId=id
         throw unknown
@@ -172,8 +173,9 @@ function createFolderService({request,newId,canWrite,getDepth=()=>0}){
     return row
   }
   async function createFolder(parent,title){
-    const row=await createDocument(parent,title)
-    const result=await setFolders([row],true)
+    const origin=token?.()
+    const row=await createDocument(parent,title,origin)
+    const result=await setFolders([row],true,undefined,undefined,origin)
     return {id:row.id,row,marked:!result.failed.length,result}
   }
   return {createDocument,createFolder,setFolders,currentKind,inspect,menuPlacement,conversionCandidates}

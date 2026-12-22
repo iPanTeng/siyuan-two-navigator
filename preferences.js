@@ -1,7 +1,8 @@
+const {settingsHTML,bindSettings}=require('./preferences-view')
 // Only display preferences, document IDs and numeric offsets belong here.
 const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题降序'}
 function optionsFor(value={}){
-  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true,replayWelcome:false}
+  const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
   return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
@@ -18,7 +19,7 @@ function layoutFor(raw,options,find){
     if(['left','right'].includes(data.hidden))out.hidden=data.hidden
   }
   if(options.rememberScroll){
-    out.left=offset(data.left)
+    if(data.left!==undefined)out.left=offset(data.left)
     out.positions=Array.isArray(data.positions)?data.positions.filter(x=>Array.isArray(x)&&valid(x[0])).slice(-100).map(([id,n])=>[id,offset(n)]):[]
   }
   return out
@@ -30,20 +31,20 @@ function layoutScope(path,books){
   const first=(books||[]).map(b=>b.id).filter(id=>/^\d{14}-[a-z0-9]{7}$/.test(id)).sort()[0]
   return first?'book-'+first:null
 }
-function createPreferences(workspace,io,notify,preview=false,density,choices,db){
-  const keyFor=workspace=>preview?'two-nav-horizontal-v3':'siyuan-two-navigator/layout-v2/'+encodeURIComponent(workspace)
+function createPreferences(workspace,io,notify,preview=false,choices,db){
+  // Only the standalone preview and explicitly injected adapters use a key.
+  const keyFor=workspace=>preview?'two-nav-horizontal-v3':io&&'layout/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
-  try{
-    if(db||!preview&&!io||workspace===null)throw Error('No workspace identity')
+  if(db)raw={options:db.get('settings'),layout:{...db.get('tree'),...db.get('width'),...db.get('scroll')}}
+  else try{
+    if(workspace===null)throw Error('No workspace identity')
     if(preview)io??=window.localStorage
     const saved=io.getItem(key)
-    raw=saved?JSON.parse(saved):{layout:JSON.parse(io.getItem(preview?'two-nav-horizontal-v2':'siyuan-two-navigator/layout-v1')||'{}')}
+    if(saved)raw=JSON.parse(saved)
+    else if(preview)raw={layout:JSON.parse(io.getItem('two-nav-horizontal-v2')||'{}')}
   }catch{}
-  // A legacy title sort is a display preference, never a native write.
-  const legacySort=optionsFor(raw?.options).sort
   const initialOptions=optionsFor(raw?.options)
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
-  if(preview)density=undefined
   const listeners=new Set()
   const store={
     choices,options:initialOptions,layout:raw?.layout||{},listeners,
@@ -51,9 +52,19 @@ function createPreferences(workspace,io,notify,preview=false,density,choices,db)
       if(workspace||preview||!next)return
       workspace=next
       key=keyFor(next)
-      try{if(preview)io??=window.localStorage}catch{}
+    },
+    saveScroll(changes){
+      if(!db||closed||refreshing||!store.options.rememberScroll||!changes.size)return
+      // The view clears its change set as soon as we return. Keep only edits
+      // waiting for our turn, never a snapshot of the window's other offsets.
+      for(const [dir,top] of changes){
+        scrollEdits.delete(dir)
+        scrollEdits.set(dir,top)
+      }
+      return queue('scroll',mergeScroll)
     },
     save(data,changed=new Set()){
+      if(db)return saveLayout(data)
       store.layout=layoutFor(data,store.options)
       if(!preview&&!workspace)return
       if(preview&&store.options.rememberTree&&typeof data?.open==='string')store.layout.open=data.open
@@ -68,7 +79,7 @@ function createPreferences(workspace,io,notify,preview=false,density,choices,db)
           if(!preview)latest.sort=optionsFor({sort:disk.displaySort}).sort
           for(const k of Object.keys(options))if(!changed.has(k))options[k]=latest[k]
         }
-        if(!preview){options.displaySort=options.sort;options.sort=legacySort}
+        if(!preview){options.displaySort=options.sort;options.sort=optionsFor(disk).sort}
         const layout=layoutFor(store.layout,options)
         if(preview&&options.rememberTree&&store.layout.open)layout.open=store.layout.open
         io.setItem(key,JSON.stringify({options,layout}))
@@ -76,9 +87,10 @@ function createPreferences(workspace,io,notify,preview=false,density,choices,db)
       catch{if(!warned){warned=true;notify?.('本机存储不可用，本次设置仅在当前窗口生效。')}}
     },
     followNative(){
-      if(!preview&&store.options.sort!=='native')return store.apply({...store.options,sort:'native'})
+      if(!preview&&store.options.sort!=='native')store.apply({...store.options,sort:'native'})
     },
-    apply(value,intent){
+    apply(value,intent,depth,origin){
+      if(db)return applySettings(value,intent,depth,origin)
       const previous=store.options
       store.options=optionsFor(value)
       const changed=new Set(Object.keys(store.options).filter(k=>previous[k]!==store.options[k]))
@@ -95,139 +107,201 @@ function createPreferences(workspace,io,notify,preview=false,density,choices,db)
       const box=dialog=document.createElement('dialog')
       box.className='two-nav-dialog two-nav-preferences'
       box.setAttribute('aria-label','Two Navigator 设置')
-      const fields={nested:'搜索包含下级笔记',rememberTree:'记住当前目录和展开状态',rememberWidth:'记住栏宽和收起状态',rememberScroll:'记住目录和各笔记列表的滚动位置'}
-      if(!preview)Object.assign(fields,{purpleSelection:'紫色选中与悬停',auto:'自动定位当前笔记',showMore:'显示行尾 ⋮ 更多操作',showAdd:'显示行尾 ＋ 快速新建'})
-      box.innerHTML='<h2>Two Navigator 设置</h2>'+
-        (choices?'<label>默认目录层级<input name="depth" type="number" min="0" step="1" required></label>'+
-          '<small>从笔记本下第一级算起。0 表示仅手动指定。已有手动选择始终优先。</small>':'')+
-        '<label>笔记列表排序<select name="sort">'+sortOptions()+'</select></label>'+
-        (preview?'':'<small>设置保存在当前思源工作空间。旧浏览器偏好需要重新设置。</small><small>标题排序只改变双栏显示。用中栏按钮打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。</small>')+
-        Object.entries(fields).map(([name,title])=>'<label><input type="checkbox" name="'+name+'">'+title+'</label>').join('')+
-        '<small>这里的选项只影响本机的 Two Navigator。搜索结果和标题排序下暂停笔记拖拽。关闭记忆后再开启，从默认位置开始。</small>'+
-        (db?'<label><input type="checkbox" name="replayWelcome">重置教程</label>'+
-          '<small>导航已打开时，保存后立即重看。否则下次点 N 打开时显示。点「知道了」或按 Esc 后自动关闭开关。</small>':'')+
-        '<div class="two-nav-actions"><button>恢复默认</button><button>取消</button><button class="primary">保存</button></div>'
+      const origin=db&&{options:{...store.options},base:db.get('settings'),depth:choices.depth}
+      box.innerHTML=settingsHTML({choices,preview,db},sortOptions())
       const depth=box.querySelector('input[name="depth"]')
-      const sort=box.querySelector('select'),inputs=[...box.querySelectorAll('input[type="checkbox"]')]
+      const sort=box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
+      const replay=checks.find(input=>input.name==='replayWelcome')
+      const inputs=checks.filter(input=>input!==replay)
       if(depth)depth.value=String(choices.depth)
+      const view=bindSettings(box,depth)
       let resetDensity=false
       function fill(opts){if(sort)sort.value=opts.sort;for(const input of inputs)input.checked=opts[input.name]}
       fill(store.options)
-      const [reset,cancel,save]=box.querySelectorAll('button')
-      const snapshot=store.snapshot?.()
-      // Only this dialog's own request survives partial saves and late receipts.
-      // Receiving a checked value from a peer must never start a replay.
-      let replay=null
-      const replayInput=inputs.find(el=>el.name==='replayWelcome')
-      if(replayInput)replayInput.onchange=()=>{if(!replayInput.checked)replay=null}
-      let refreshLocks=()=>{}
-      if(snapshot){
-        const fields=[...inputs,...(sort?[sort]:[]),...(depth?[depth]:[])]
-        const get=el=>el===sort?sort.value:el===depth?depth.valueAsNumber:el.checked
-        const name=el=>el===sort?'sort':el===depth?'depth':el.name
-        const show=(el,k)=>{
-          const current=k==='depth'?choices.depth:store.options[k]
-          if(el===depth){depth.value=String(current);snapshot.depth=current}
-          else{
-            if(el===sort)sort.value=current
-            else el.checked=current
-            snapshot.values[k]=current
-          }
-          const key=store.keyFor(k)
-          snapshot.basis[key]=db.read(key)
-        }
-        // A timeout frees the dialog, but the unfinished key remains owned
-        // by its first request. Its late reply cannot erase a subsequent edit.
-        const watching=new Map()
-        refreshLocks=()=>{
-          if(dialog!==box||save.disabled||snapshot.session!==db.session())return
-          reset.disabled=false
-          for(const el of fields){
-            const key=store.keyFor(name(el)),task=db.settled(key)
-            el.disabled=!!task
-            if(!task)continue
-            reset.disabled=true
-            if(watching.get(key)===task)continue
-            watching.set(key,task)
-            task.finally(()=>{
-              if(watching.get(key)!==task)return
-              watching.delete(key)
-              refreshLocks()
-              if(dialog===box)store.updateDialog?.()
-            })
-          }
-        }
-        snapshot.accept=(field,value,state)=>{
-          const input=fields.find(el=>name(el)===field)
-          if(field==='replayWelcome'&&replay){
-            replay=state==='confirmed'&&value&&input?.checked&&store.options.replayWelcome?'ready':null
-          }
-          if(input&&get(input)===value)show(input,field)
-        }
-        let lastReplay=store.options.replayWelcome
-        store.updateDialog=()=>{
-          if(dialog!==box||snapshot.session!==db.session())return
-          if(lastReplay&&!store.options.replayWelcome)replay=null
-          lastReplay=store.options.replayWelcome
-          if(save.disabled||resetDensity)return
-          for(const el of fields){
-            const k=name(el)
-            if(get(el)===(k==='depth'?snapshot.depth:snapshot.values[k]))show(el,k)
-          }
+      const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
+      // This one-shot action belongs to this workspace, never to settings.json.
+      let prior=db?.get('tutorial'),proposal
+      if(replay)replay.checked=!!prior.request
+      function refreshReplay(group){
+        if(!replay||group!=='tutorial'||save.disabled||dialog!==box||resetDensity)return
+        if(replay.checked===!!prior.request){
+          prior=db.get(group)
+          replay.checked=!!prior.request
         }
       }
-      refreshLocks()
-      reset.onclick=()=>{replay=null;resetDensity=true;fill(optionsFor());if(depth)depth.value=String(choices.defaultDepth)}
+      if(replay)db.listeners.add(refreshReplay)
+      const detach=()=>{if(replay)db.listeners.delete(refreshReplay)}
+      async function saveReplay(){
+        // An earlier timed-out request may have reached disk while the user
+        // unchecked the box. Cancel only our own request in that case.
+        if(proposal&&!replay.checked&&db.get('tutorial').request===proposal.request)prior=proposal
+        if(replay.checked===!!prior.request)return true
+        if(replay.checked&&!proposal){
+          const bytes=crypto.getRandomValues(new Uint8Array(16))
+          proposal={request:Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('')}
+        }
+        // Reuse this ID on retry. A late reply cannot turn a peer's save into a replay.
+        try{return await db.save('tutorial',replay.checked?proposal:{},prior)}
+        catch(error){
+          if(!closed)notify?.('重置教程未确认保存。'+error.message)
+          return false
+        }
+      }
+      reset.onclick=()=>{
+        resetDensity=true
+        fill(optionsFor())
+        if(depth){depth.value=String(choices.defaultDepth);depth.oninput()}
+        if(replay)replay.checked=false
+      }
       cancel.onclick=()=>box.close()
-      const controls=[...inputs,sort,depth,save,cancel,reset].filter(Boolean)
+      // SiYuan's window keydown can suppress the native dialog cancel.
+      box.onkeydown=e=>{
+        if(dialog!==box||e.key!=='Escape'||e.isComposing||e.keyCode===229||e.defaultPrevented)return
+        e.stopPropagation()
+        e.preventDefault()
+        if(!save.disabled)box.close()
+      }
       box.oncancel=event=>{if(save.disabled)event.preventDefault()}
+      const controls=[...view.buttons,...checks,depth,sort,save,reset,cancel].filter(Boolean)
       save.onclick=async()=>{
         if(save.disabled||dialog!==box)return
-        if(snapshot&&snapshot.session!==db.session()){notify?.('连接已变化，请重新打开设置。');return}
-        const editDepth=depth&&!depth.disabled
-        const level=depth?.valueAsNumber
-        if(editDepth&&(!depth.reportValidity()||!Number.isSafeInteger(level)||level<0)){
-          notify?.('目录层级应为非负整数。')
-          return
+        if(depth){
+          const value=depth.valueAsNumber
+          if(!depth.validity.valid||!Number.isSafeInteger(value)||value<0){
+            view.select('general')
+            depth.focus()
+            depth.reportValidity()
+            notify?.('目录层级应为非负整数。')
+            return
+          }
+          if(value!==(origin?.depth??choices.depth)&&!store.changeDepth(value,true))return
         }
-        const value={sort:sort?.value,density:resetDensity?'standard':(snapshot?.values.density??store.options.density)}
-        if(sort?.disabled)delete value.sort
-        for(const input of inputs)if(!input.disabled)value[input.name]=input.checked
-        if(value.replayWelcome===false)replay=null
-        if(value.replayWelcome===true&&snapshot?.values.replayWelcome===false)replay='saving'
+        const value={sort:sort?.value,density:resetDensity?'standard':store.options.density}
+        for(const input of inputs)value[input.name]=input.checked
         for(const el of controls)el.disabled=true
         try{
-          if(editDepth&&level!==(snapshot?snapshot.depth:choices.depth)){
-            if(!await store.changeDepth(level,snapshot))return
-            if(snapshot)snapshot.depth=level
-          }
-          if(dialog!==box||box.isConnected===false||box.open===false)return
-          const saved=await store.apply(value,resetDensity?'reset':undefined,snapshot)
-          if(saved===false||dialog!==box||box.isConnected===false||box.open===false)return
-          if(replay&&db.busy(store.keyFor('replayWelcome'))){
-            notify?.('重置教程仍在等待保存回执，请稍后再保存。')
-            return
-          }
-          if(replay==='ready'&&saved===true&&replayInput.checked&&store.options.replayWelcome&&store.onReplaySaved?.(box)){
-            // The guide now owns the live modal and its close handlers.
-            store.updateDialog=null
-            dialog=null
-            return
+          const ok=await store.apply(value,resetDensity?'reset':undefined,depth?.valueAsNumber,origin)
+          if(ok===false||dialog!==box||!box.isConnected)return
+          if(replay){
+            resetDensity=false
+            if(!await saveReplay()||dialog!==box||!box.isConnected)return
+            if(proposal&&replay.checked&&db.get('tutorial').request===proposal.request&&store.onReplaySaved?.(box)){
+              detach()
+              dialog=null
+              return
+            }
           }
           box.close()
         }finally{
           if(dialog===box){
             for(const el of controls)el.disabled=false
-            refreshLocks()
-            store.updateDialog?.()
+            // Disabling the focused button can leave Esc outside the still-open dialog.
+            if(box.open&&box.isConnected&&document.activeElement===document.body){
+              cancel.focus({preventScroll:true})
+            }
           }
         }
       }
-      box.onclose=()=>{if(dialog===box)store.updateDialog=null;box.remove()}
+      box.onclose=()=>{detach();box.remove()}
       document.body.append(box)
       box.showModal()
     },
-    dispose(){store.updateDialog=null;choices?.dispose();dialog?.remove();listeners.clear()}
+    dispose(){choices?.dispose();dialog?.remove();listeners.clear()}
+  }
+  const layoutKeys={tree:['dir','expanded'],width:['ratio','end','hidden'],scroll:['left','positions']}
+  const memory={tree:'rememberTree',width:'rememberWidth',scroll:'rememberScroll'}
+  const tails=new Map()
+  let refreshing=false,closed=false
+  const scrollEdits=new Map()
+  function mergeScroll(base){
+    if(!scrollEdits.size||!store.options.rememberScroll)return
+    const next={...base},positions=new Map(base.positions)
+    for(const [dir,top] of scrollEdits){
+      if(dir===null)next.left=top
+      else{positions.delete(dir);positions.set(dir,top)}
+    }
+    scrollEdits.clear()
+    if(positions.size)next.positions=[...positions].slice(-100)
+    return next
+  }
+  function clearLayout(g){
+    if(g==='scroll')scrollEdits.clear()
+    return queue(g,{})
+  }
+  function queue(g,next){
+    if(typeof next!=='function'&&!tails.has(g)&&JSON.stringify(db.get(g))===JSON.stringify(next))return
+    const prev=tails.get(g)
+    const task=Promise.resolve(prev).then(async()=>{
+      if(closed||tails.get(g)!==task)return
+      const base=db.get(g)
+      const value=typeof next==='function'?next(base):next
+      if(!value||JSON.stringify(base)===JSON.stringify(value))return
+      try{await db.save(g,value,base)}catch(e){notify?.(e.message)}
+    }).finally(()=>{if(tails.get(g)===task)tails.delete(g)})
+    tails.set(g,task)
+    return task
+  }
+  function saveLayout(data){
+    if(refreshing||closed)return
+    // A redraw or automatic reveal can change the viewport without user input.
+    store.layout=layoutFor({...data,left:store.layout.left,positions:store.layout.positions},store.options)
+    return Promise.all(Object.entries(layoutKeys).map(([g,fields])=>{
+      if(g==='scroll'||!store.options[memory[g]])return
+      return queue(g,Object.fromEntries(fields.filter(k=>store.layout[k]!==undefined).map(k=>[k,store.layout[k]])))
+    }))
+  }
+  async function applySettings(value,intent,depth,origin){
+    const previous=origin?.options||store.options,next=optionsFor(value),patch={}
+    const reset=intent==='reset'
+    for(const k of Object.keys(next))if(reset||next[k]!==previous[k]||k===intent)patch[k==='sort'?'displaySort':k]=next[k]
+    if(depth!==undefined&&(reset||depth!==(origin?.depth??choices.depth)))patch.depth=depth
+    try{
+      if(Object.keys(patch).length)await db.save('settings',patch,origin?.base??db.get('settings'))
+      if(reset){
+        delete store.layout.left
+        delete store.layout.positions
+        for(const fn of listeners)fn(store.options,true)
+        await Promise.all(Object.keys(layoutKeys).map(clearLayout))
+      }
+      // If the independent replay save fails, a retry must start from the
+      // options just saved, without taking ownership of any peer changes.
+      if(origin){
+        origin.base={...origin.base,...patch}
+        origin.options=next
+        if(depth!==undefined)origin.depth=depth
+      }
+      return true
+    }catch(e){notify?.(e.message);return false}
+  }
+  function receive(g,values,external){
+    if(closed)return
+    if(g==='scroll'){
+      // Refresh the restore state without moving the open view. A peer reset
+      // also invalidates the view's debounced scroll and any queued offsets.
+      delete store.layout.left
+      delete store.layout.positions
+      if(store.options.rememberScroll)Object.assign(store.layout,values)
+      if(external&&!Object.keys(values).length){
+        scrollEdits.clear()
+        for(const fn of listeners)fn(store.options,true)
+      }
+      return
+    }
+    if(g!=='settings')return
+    const prev=store.options
+    store.options=optionsFor({...values,sort:values.displaySort})
+    refreshing=true
+    try{
+      for(const [group,key] of Object.entries(memory))if(!store.options[key]&&prev[key])clearLayout(group)
+      store.layout=layoutFor(store.layout,store.options)
+      if(values.depth!==choices.depth)store.changeDepth?.(values.depth??choices.defaultDepth,false,true)
+      if(Object.keys(prev).some(k=>prev[k]!==store.options[k]))for(const fn of listeners)fn(prev)
+    }finally{refreshing=false}
+  }
+  if(db){
+    db.listeners.add(receive)
+    const dispose=store.dispose
+    store.dispose=()=>{closed=true;db.listeners.delete(receive);dispose()}
   }
   return store
 }

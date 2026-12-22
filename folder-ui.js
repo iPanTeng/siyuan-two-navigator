@@ -12,8 +12,8 @@ function shouldSkipPlacement(action,remembered){
   return remembered===true&&(action==='mark'||action==='unmark')
 }
 
-function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choices}){
-  let dialog=null,checking=false,busy=false,disposed=false,controller=null,answer=null,sortPrompt=null
+function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfirm,choices}){
+  let dialogOrigin,dialog=null,checking=false,busy=false,disposed=false,controller=null,answer=null,sortPrompt=null
   function el(tag,parent,text,cls){
     const node=document.createElement(tag)
     if(text!=null)node.textContent=text
@@ -37,6 +37,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
   }
   function panel(title){
     dismiss()
+    dialogOrigin=token?.()
     dialog=el('dialog',document.body,null,'two-nav-dialog')
     dialog.setAttribute('aria-label',title)
     dialog.addEventListener('cancel',e=>{e.preventDefault();if(!busy)dismiss()})
@@ -52,7 +53,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
   }
   function ready(){
     if(checking||busy||disposed||sortPrompt)return false
-    if(canWrite())return true
+    if(canWrite(dialog?dialogOrigin:undefined))return true
     notify('当前只读或正在处理其他操作，无法更改文档树。')
     return false
   }
@@ -198,7 +199,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
       return
     }
     controller?.abort()
-    const task=controller=new AbortController()
+    const origin=token?.(),task=controller=new AbortController()
     const skip=shouldSkipPlacement(action,choices?.skipPlacementConfirm)
     let progress
     if(!skip){
@@ -233,6 +234,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
           Object.assign(item,actual)
         }
       }
+      if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
       if(action==='new-folder'||action==='new-note'){
         create(item,action==='new-folder')
       }else{
@@ -243,6 +245,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
           ?targets.filter(r=>r.kind===(action==='mark'?'note':'folder'))
           :await service.conversionCandidates(info,targets,action,task.signal)
         if(disposed||task.signal.aborted||loading!==dialog)return
+        if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
         if(!scan&&!items.length)throw Error('所选文档已在目标栏')
         if(!scan&&expected){
           const original=new Map(expected.map(r=>[r.id,r]))
@@ -251,11 +254,6 @@ function folderUI({service,moves,load,refresh,notify,canWrite,nativeConfirm,choi
             return !prev||prev.placement!==undefined&&prev.placement!==r.placement
           }))throw Error('文档标记已变化，请重新选择')
         }
-        if(skip&&choices?.confirmSkip&&!await choices.confirmSkip()){
-          if(!disposed&&!task.signal.aborted&&loading===dialog)choose(null,items,action!=='unmark',false)
-          return
-        }
-        if(disposed||task.signal.aborted||loading!==dialog)return
         if(skip){
           const selection=new Set(ids)
           if(selection.size!==ids.length||new Set(items.map(r=>r.id)).size!==items.length||

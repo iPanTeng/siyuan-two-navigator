@@ -117,23 +117,15 @@ function nativeSource(key, hasBackground) {
     return resolveIconSource(book, ids, hasBackground);
 }
 
-// The selector count is independent of the number of backgrounds. The
-// existing Toolbox glyphs still consume --two-nav-tree-icon-color.
-const iconRows = ':is(.two-nav-panel.live .level[data-nav-source],.file-tree__items li.file-tree__row[data-tree-key^="notebook:"][data-two-nav-source])';
-const iconSheet =
-    'html[data-twosak-tree]:not([data-theme-mode="dark"]) ' + iconRows + '{--two-nav-tree-icon-color:var(--two-nav-icon-light)}\n' +
-    'html[data-twosak-tree][data-theme-mode="dark"] ' + iconRows + '{--two-nav-tree-icon-color:var(--two-nav-icon-dark)}';
-
-function treeIconPalette(entry, wash, batch) {
-    if (typeof entry !== 'string' || !/^(book|doc)\/\d{14}-[a-z0-9]{7}$/.test(entry)) return null;
-    if (typeof wash !== 'string' || !/^#[\da-f]{6}([\da-f]{2})?$/i.test(wash)) return null;
-    if (batch?.has(wash)) return batch.get(wash);
+function treeIconColors(entry, wash) {
+    if (typeof entry !== 'string' || !/^(book|doc)\/\d{14}-[a-z0-9]{7}$/.test(entry)) return '';
+    if (typeof wash !== 'string' || !/^#[\da-f]{6}([\da-f]{2})?$/i.test(wash)) return '';
     const [r, g, b, alpha = 255] = wash.slice(1).match(/../g).map(v => parseInt(v, 16));
     const rgb = [r, g, b];
     const source = toLab(rgb);
-    const palette = {plain: {}, painted: {}};
+    const colors = {plain:{}, painted:{}};
     for (const dark of [false, true]) {
-        const mode = dark ? 'dark' : 'light';
+        const theme = dark ? 'dark' : 'light';
         const page = dark ? 30 : 255;
         const surface = rgb.map(v => Math.round(page + (v - page) * alpha / 255));
         const { color: painted, lighter, inkY } = steadyInk(source, surface, dark);
@@ -143,26 +135,22 @@ function treeIconPalette(entry, wash, batch) {
         const paper = [page, page, page];
         const tooDim = dark && (inkY + .05) / (luminance(paper) + .05) < 3 * .98;
         const plain = lighter === dark && !tooDim ? painted : steadyInk(source, paper, dark).color;
-        palette.plain[mode] = plain;
-        palette.painted[mode] = painted;
+        colors.plain[theme] = plain;
+        colors.painted[theme] = painted;
     }
-    batch?.set(wash, palette);
-    return palette;
+    return colors;
 }
 
-// Both virtual native rows and existing navigator rows can change sources
-// without being replaced. Only touch the two properties owned by Navigator.
-function applyIconInk(style, ink) {
-    for (const mode of ['light', 'dark']) {
-        const property = '--two-nav-icon-' + mode;
-        const value = ink?.[mode] || '';
-        if (style.getPropertyValue(property) === value) continue;
-        if (value) style.setProperty(property, value);
-        else style.removeProperty(property);
+// Change only these two variables. The host owns all other native row styles.
+function setIconColors(node, colors) {
+    for (const theme of ['light', 'dark']) {
+        const name = '--two-nav-icon-' + theme;
+        if (!colors) node.style.removeProperty(name);
+        else if (node.style.getPropertyValue(name) !== colors[theme]) node.style.setProperty(name, colors[theme]);
     }
 }
 
 function treeEntry(row) {
     return (row.kind === 'book' ? 'book/' : 'doc/') + row.id;
 }
-module.exports = { toolboxGlyph, treeEntry, treeIconPalette, iconSheet, applyIconInk, resolveIconSource, locationSource, nativeSource };
+module.exports = { toolboxGlyph, treeEntry, treeIconColors, setIconColors, resolveIconSource, locationSource, nativeSource };
