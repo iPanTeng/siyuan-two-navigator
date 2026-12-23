@@ -47,21 +47,25 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
   const listeners=new Set()
   const store={
-    choices,options:initialOptions,layout:raw?.layout||{},listeners,
+    choices,options:initialOptions,layout:raw?.layout||{},listeners,editable:db?.editable,token:db?.token,
     bindWorkspace(next){
       if(workspace||preview||!next)return
       workspace=next
       key=keyFor(next)
     },
-    saveScroll(changes){
-      if(!db||closed||refreshing||!store.options.rememberScroll||!changes.size)return
-      // The view clears its change set as soon as we return. Keep only edits
-      // waiting for our turn, never a snapshot of the window's other offsets.
+    flushScroll,
+    saveScroll(changes,origin=db?.token?.(),delay=0){
+      if(!db||closed||refreshing||!store.options.rememberScroll)return
+      if(db.editable?.(origin)===false)return
+      if(scrollOrigin!==origin)discardScroll()
+      scrollOrigin=origin
       for(const [dir,top] of changes){
         scrollEdits.delete(dir)
         scrollEdits.set(dir,top)
       }
-      return queue('scroll',mergeScroll)
+      if(!delay)return flushScroll()
+      clearTimeout(scrollTimer)
+      scrollTimer=setTimeout(flushScroll,delay)
     },
     save(data,changed=new Set()){
       if(db)return saveLayout(data)
@@ -211,31 +215,53 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
   const layoutKeys={tree:['dir','expanded'],width:['ratio','end','hidden'],scroll:['left','positions']}
   const memory={tree:'rememberTree',width:'rememberWidth',scroll:'rememberScroll'}
   const tails=new Map()
-  let refreshing=false,closed=false
+  let refreshing=false,closed=false,scrollOrigin,scrollTimer
+  // One pending set per window. Only the kernel knows the latest other offsets.
   const scrollEdits=new Map()
-  function mergeScroll(base){
-    if(!scrollEdits.size||!store.options.rememberScroll)return
-    const next={...base},positions=new Map(base.positions)
-    for(const [dir,top] of scrollEdits){
-      if(dir===null)next.left=top
-      else{positions.delete(dir);positions.set(dir,top)}
-    }
+  function discardScroll(){
+    clearTimeout(scrollTimer)
+    scrollTimer=undefined
     scrollEdits.clear()
-    if(positions.size)next.positions=[...positions].slice(-100)
-    return next
+  }
+  function flushScroll(){
+    clearTimeout(scrollTimer)
+    scrollTimer=undefined
+    if(!scrollEdits.size)return
+    if(db.editable?.(scrollOrigin)===false)return discardScroll()
+    return queue('scroll',takeScroll,scrollOrigin)
+  }
+  function takeScroll(){
+    if(scrollTimer!==undefined||!scrollEdits.size||!store.options.rememberScroll)return
+    const patch={}
+    if(scrollEdits.has(null)){
+      patch.left=scrollEdits.get(null)
+      scrollEdits.delete(null)
+    }
+    if(scrollEdits.size)patch.positions=[...scrollEdits].slice(-100)
+    scrollEdits.clear()
+    return patch
   }
   function clearLayout(g){
-    if(g==='scroll')scrollEdits.clear()
+    if(g==='scroll')discardScroll()
     return queue(g,{})
   }
-  function queue(g,next){
-    if(typeof next!=='function'&&!tails.has(g)&&JSON.stringify(db.get(g))===JSON.stringify(next))return
+  function queue(g,next,origin){
+    const scroll=g==='scroll',resetScroll=scroll&&typeof next!=='function'
+    if(!scroll&&!tails.has(g)&&JSON.stringify(db.get(g))===JSON.stringify(next))return
     const prev=tails.get(g)
+    origin??=db.token?.()
+    if(db.editable?.(origin)===false)return
     const task=Promise.resolve(prev).then(async()=>{
-      if(closed||tails.get(g)!==task)return
-      const base=db.get(g)
-      const value=typeof next==='function'?next(base):next
-      if(!value||JSON.stringify(base)===JSON.stringify(value))return
+      // A reset must run before subsequent partial scroll updates.
+      if(closed||(!resetScroll&&tails.get(g)!==task))return
+      if(origin!==db.token?.()){
+        if(scroll&&scrollOrigin===origin)discardScroll()
+        return
+      }
+      // Scroll patches omit the window's cached offsets, even for a return to zero.
+      const base=scroll?{}:db.get(g)
+      const value=typeof next==='function'?next():next
+      if(!value||(!scroll&&JSON.stringify(base)===JSON.stringify(value)))return
       try{await db.save(g,value,base)}catch(e){notify?.(e.message)}
     }).finally(()=>{if(tails.get(g)===task)tails.delete(g)})
     tails.set(g,task)
@@ -273,16 +299,15 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       return true
     }catch(e){notify?.(e.message);return false}
   }
-  function receive(g,values,external){
+  function receive(g,values,external,was){
     if(closed)return
     if(g==='scroll'){
-      // Refresh the restore state without moving the open view. A peer reset
-      // also invalidates the view's debounced scroll and any queued offsets.
+      // Refresh the restore snapshot only. Ordinary reads never cancel user input.
       delete store.layout.left
       delete store.layout.positions
       if(store.options.rememberScroll)Object.assign(store.layout,values)
-      if(external&&!Object.keys(values).length){
-        scrollEdits.clear()
+      if(external&&was&&Object.keys(was).length&&!Object.keys(values).length){
+        discardScroll()
         for(const fn of listeners)fn(store.options,true)
       }
       return
@@ -301,7 +326,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
   if(db){
     db.listeners.add(receive)
     const dispose=store.dispose
-    store.dispose=()=>{closed=true;db.listeners.delete(receive);dispose()}
+    store.dispose=()=>{closed=true;discardScroll();db.listeners.delete(receive);dispose()}
   }
   return store
 }

@@ -523,10 +523,10 @@ module.exports=class SiYuanNavigator extends Plugin{
       if(this.stopped)return
     }
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    const db=this.store=createClient(this,'0.1.32',warn)
+    const db=this.store=createClient(this,'0.1.33',warn)
     const groups=['notebook-colors','document-colors','recent','settings','shortcuts','tree','width','scroll','tutorial']
     const choices=workspaceChoices(window.siyuan,request,'siyuan-two-navigator',2,warn)
-    await Promise.all([choices.load(),...groups.map(db.read)])
+    await Promise.all([choices.load(),db.readAll(groups)])
     if(this.stopped){choices.dispose();return}
     choices.acceptDepth(db.get('settings').depth)
     this.prefs=createPreferences(scope,undefined,warn,false,choices,db)

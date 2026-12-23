@@ -1,7 +1,7 @@
 {
   "name": "siyuan-two-navigator",
   "author": "Pan Teng",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "minAppVersion": "3.9.0",
   "backends": [
     "darwin",

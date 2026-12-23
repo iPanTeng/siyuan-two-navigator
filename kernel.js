@@ -68,15 +68,32 @@ function createWriter(nav,io){
  function read(g,q={}){
    return serial(g,async()=>{try{return await current(g,q)}catch{return {state:'error'}}})
  }
+ // Only Navigator's scroll group accepts partial local updates. An empty
+ // patch is the explicit reset. Merge inside serial(), never in a stale view.
+ function mergeScroll(value,patch){
+   valid('scroll',patch)
+   if(!Object.keys(patch).length)return {}
+   const next={...value}
+   if(own(patch,'left'))next.left=patch.left
+   if(patch.positions){
+     const positions=new Map(value.positions)
+     for(const [dir,top] of patch.positions){
+       positions.delete(dir)
+       positions.set(dir,top)
+     }
+     next.positions=[...positions].slice(-100)
+   }
+   return next
+ }
  async function commit(g,changes,q){
    check(only(changes,['base','patch']))
    const {base,patch}=changes
    check(record(base)&&record(patch)&&q.writable!==false)
    const row=await current(g,q),value=row.value
    if(pending.has(g))return {state:'unknown'}
-   const here=local.includes(g)
-   const next=here?patch:{...value}
-   if(here&&!same(value,base)&&!same(value,patch))return {state:'conflict',value}
+   const here=local.includes(g),scroll=nav&&g==='scroll'
+   const next=scroll?mergeScroll(value,patch):here?patch:{...value}
+   if(here&&!scroll&&!same(value,base)&&!same(value,patch))return {state:'conflict',value}
    for(const [k,v] of Object.entries(patch)){
      check(!['__proto__','constructor','prototype'].includes(k))
      if(here)continue
@@ -113,7 +130,8 @@ function createWriter(nav,io){
    try{
      const actual=await current(g,q)
      if(actual.state==='ok'&&same(actual.value,next)){
-       io.notify?.(g)
+       // Ordinary scrolls belong to this window. Only broadcast a reset.
+       if(!scroll||!Object.keys(patch).length)io.notify?.(g)
        return {state:'saved',value:actual.value}
      }
    }catch{}
@@ -235,5 +253,5 @@ function start(host,version){
 }
 
 if(siyuan.plugin.name!=="siyuan-two-navigator")throw Error('插件身份不符')
-start(siyuan,"0.1.32")
+start(siyuan,"0.1.33")
 })()

@@ -393,7 +393,7 @@ function mount(root,rows,actions={}){
     if(s.hidden!=='right')noteList.scrollTop=query?0:positions.get(s.dir)||0
   }
   // Keep transient offsets for redraws separate from the last manual scroll.
-  const gestures=new Map(),pendingScroll=new Map()
+  const gestures=new Map()
   function save(){
     const data={ratio:s.ratio,end:s.end,hidden:s.hidden,expanded:[...s.expanded],dir:s.dir}
     remember()
@@ -403,17 +403,12 @@ function mount(root,rows,actions={}){
     }
     prefs.save(data)
   }
-  function flushScroll(){
-    clearTimeout(saveTimer)
-    if(!pendingScroll.size)return
-    prefs.saveScroll(pendingScroll)
-    pendingScroll.clear()
-  }
   function scrollIntent(e){
     if(!live||!prefs.options.rememberScroll||!scrollInput(e))return
     const list=e.currentTarget,dir=list===navList?null:s.dir
     if(list===noteList&&(query||!dir))return
-    gestures.set(list,{dir,drag:e.type==='pointerdown',until:Date.now()+800})
+    const origin=prefs.token?.()
+    gestures.set(list,{dir,drag:e.type==='pointerdown',until:Date.now()+800,origin,writable:prefs.editable?.(origin)!==false})
   }
   function scheduleSave({currentTarget:list}){
     if(!prefs.options.rememberScroll)return
@@ -424,15 +419,12 @@ function mount(root,rows,actions={}){
     if(dir!==null&&(query||dir!==s.dir))return
     gesture.until=Date.now()+800
     const top=Math.max(0,list.scrollTop)
-    pendingScroll.delete(dir)
-    pendingScroll.set(dir,top)
+    if(gesture.writable)prefs.saveScroll([[dir,top]],gesture.origin,160)
     if(dir===null)leftTop=top
     else{
       positions.delete(dir);positions.set(dir,top)
       if(positions.size>100)positions.delete(positions.keys().next().value)
     }
-    clearTimeout(saveTimer)
-    saveTimer=setTimeout(flushScroll,160)
   }
   function finishDrag(){
     for(const gesture of gestures.values())if(gesture.drag){
@@ -440,7 +432,7 @@ function mount(root,rows,actions={}){
       gesture.until=Date.now()+160
     }
   }
-  function pageHide(){flushScroll();save()}
+  function pageHide(){if(live)prefs.flushScroll();save()}
   function projection(){
     const pinned=!query&&pins?.length?new Set(visiblePins(pins,find).filter(r=>r.kind==='note').map(r=>r.id)):null
     return project(rows,s.dir,s.expanded,{...prefs.options,query,pinned})
@@ -1161,7 +1153,6 @@ function mount(root,rows,actions={}){
     gestures.clear()
     if(reset||!prefs.options.rememberScroll){
       clearTimeout(saveTimer)
-      pendingScroll.clear()
       positions.clear()
       leftTop=0
     }
