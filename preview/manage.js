@@ -3,6 +3,7 @@ const {folderUI}=require('../folder-ui')
 const {manualSort,moveIndex,createSortQueue}=require('../moves')
 const {mount}=require('../view')
 // Local demonstration only. There is no network adapter in this page.
+const {planBranch}=require('../placement-plan')
 const {collectCandidates}=require('../folders')
 function createPreviewService(getRows){
   let sequence=0
@@ -22,15 +23,17 @@ function createPreviewService(getRows){
     currentKind,
     conversionCandidates:(info,targets,action,signal)=>
       collectCandidates(info,targets,action,signal,currentKind),
+    async createUntitled(parent){return create(parent,'未命名文档')},
     async createDocument(parent,title){return create(parent,title)},
     async createFolder(parent,title){
       const row=create(parent,title,true)
       return {result:{done:[row],failed:[],skipped:[]}}
     },
     async setFolders(selected,enabled){
-      const ids=new Set(selected.map(r=>r.id))
-      for(const r of getRows())if(ids.has(r.id))r.kind=enabled?'folder':'note'
-      return {done:selected,failed:[],skipped:[]}
+      const ids=planBranch(getRows(),selected.map(r=>r.id),enabled?'folder':'note')
+      const done=getRows().filter(r=>ids.has(r.id))
+      for(const r of done)r.kind=enabled?'folder':'note'
+      return {done,failed:[],skipped:[],focus:selected[0]?.id}
     }
   }
 }

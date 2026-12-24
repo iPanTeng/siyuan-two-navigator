@@ -14,4 +14,8 @@ add('work',null,'工作','book')
 add('weekly','work','每周计划')
 add('library',null,'资料库','book')
 add('ideas','library','灵感收藏')
+add('account','library','账户','folder')
+add('jp','account','JP')
+add('apple','jp','APPLE')
+add('mail','account','GMAIL')
 module.exports=rows
