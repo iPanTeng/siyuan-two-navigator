@@ -8,6 +8,7 @@ const {treeEntry,toolboxGlyph,setIconColors}=require('./notebook-color')
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=require('./tree')
 const {bindShortcutDrag}=require('./shortcuts')
 const {describeTarget}=require('./folders')
+const {rowCreationLabel}=require('./folder-ui')
 const {documentLocation}=require('./document-tree')
 function bindTitleInput(input,onQuery){
   let composing=false,last=input.value
@@ -75,17 +76,24 @@ function pageTail(last,event){
   const elapsed=event.timeStamp-last.timeStamp
   return elapsed>=0&&elapsed<=300&&Math.hypot(event.clientX-last.clientX,event.clientY-last.clientY)<=6
 }
-function titleAction({kind,children,notes=false,folders=false,mode,browse,single,keyboard}){
+function browseAsFolder(browse,marked){
+  return browse==='folder'&&marked===true
+}
+function titleAction({kind,children,notes=false,folders=false,mode,browse,single,keyboard,marked=false}){
   if(kind==='book')return 'browse'
+  if(browse==='folder'){
+    if(!browseAsFolder(browse,marked))return 'open'
+    if(kind==='note')return children?'toggle':'keep'
+    return !single&&children?'toggleFolder':'browse'
+  }
   if(kind==='folder'){
-    if(browse==='folder')return !single&&children?'toggleFolder':'browse'
     // In one pane the title always enters the list; the arrow owns the branch.
     if(!keyboard&&(children||notes)){
       if(mode===2)return 'delay'
       if(mode===1)return single||!children?'browse':'toggleFolder'
     }
   }
-  if(keyboard||browse==='folder')return 'open'
+  if(keyboard)return 'open'
   if(!children&&folders)return mode===1?'folders':mode===2?'delay':'open'
   if(!children)return 'open'
   return mode===1?'toggle':mode===2?'delay':'open'
@@ -174,9 +182,9 @@ function canDrop(plan,pins,fixed,visible){
   return ids.every(visible)&&(plan.kind!=='note'||Array.isArray(pins)&&
     [...ids,...(plan.steps||[]).map(step=>step.targetId)].every(id=>!fixed.has(id)))
 }
-// The footer and empty space must never expose destructive actions for an implied target.
+// Only explicit row selections may change panes.
 function navigationMenus(actions,find,selected,currentDir,clearSelection,visible=()=>true,revision=()=>0){
-  function menu(id,x,y,native=false){
+  function menu(id,x,y,native=false,pane){
     const ids=selected.has(id)?[...selected]:[id]
     const target=find(id)
     if(!target||!actions.commands)return
@@ -192,14 +200,17 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
       ids.every(k=>find(k)&&(!native&&!explicit?dir===k:visible(k)))&&
       (explicit?selected.size===ids.length&&ids.every(k=>selected.has(k)):!selected.size)
     if(native&&actions.treeMenu){
-      actions.treeMenu(ids,find,x,y,kind,false,current)
+      actions.treeMenu(ids,find,x,y,kind,false,current,actions.openCreated)
       return
     }
     const expected=ids.map(id=>{
       const r=describeTarget(id,find)
       return {id,notebookId:r.book,path:r.path,title:r.title,placement:r.placement,depthLimit:r.depthLimit}
     })
-    const items=actions.commands(ids,commonBook(ids,find),kind,{expected})
+    const single=ids.length===1?describeTarget(id,find):undefined
+    const items=actions.commands(ids,commonBook(ids,find),kind,{
+      expected,pane,parent:native?single:undefined,directory:pane?single:undefined,openCreated:actions.openCreated
+    })
     actions.menu(items.map(item=>typeof item?.click!=='function'?item:{...item,click:()=>{
       if(current())return item.click()
       actions.notify?.('菜单目标已变化，请重新选择。')
@@ -207,6 +218,7 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
   }
   function context(e){
     if(!actions.commands||e.target.closest('input,select'))return
+    if(e.target.closest('footer,.grip'))return
     if(e.target.closest('.shortcut-box')){e.preventDefault();e.stopPropagation();return}
     const pin=e.target.closest('.pin-link')
     if(pin){
@@ -225,12 +237,15 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
     }
     if(e.target.closest('.pins'))return
     const row=e.target.closest('.row')
+    // Clearing a previous selection may rebuild the header and detach the target.
+    const pane=e.target.closest('.nav')?'left':e.target.closest('.list')?'right':undefined
+    if(!row&&(!pane||e.target.closest('button')))return
     const id=row?row.querySelector('.label')?.dataset.id:currentDir()
     if(!id)return
     e.preventDefault()
     e.stopPropagation()
     if(!row)clearSelection()
-    menu(id,e.clientX,e.clientY,!!row)
+    menu(id,e.clientX,e.clientY,!!row,row?undefined:pane)
   }
   return {menu,context}
 }
@@ -320,7 +335,6 @@ function mount(root,rows,actions={}){
     expand:'M6 9l6-5 6 5M6 15l6 5 6-5',
     folder:'M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2Z',
     doc:'M6 2h8l5 5v14a1 1 0 01-1 1H6a1 1 0 01-1-1V3a1 1 0 011-1M13 2v6h6M9 12h6M9 16h5',
-    manage:'M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2ZM12 10v7m-3.5-3.5h7',
     undo:'M9 4 4 9l5 5M4 9h10a6 6 0 010 12h-3',
     reset:'M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6',
     more:'M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6',
@@ -479,14 +493,24 @@ function mount(root,rows,actions={}){
   const stopImages=watchImageReadiness(root)
   let pins=live?undefined:[],pinsCollapsed=false,marking=false,saving=null,disposed=false
   let fixedIds=new Set(),browseMode='normal',browsing=false
+  const isMarked=actions.isMarked??(()=>false)
+  const markAttr=id=>isMarked(id)?' data-folder-mark':''
+  function paintMarks(){
+    if(disposed)return
+    for(const button of root.querySelectorAll('.label[data-id],[data-act=jump][data-id]')){
+      const item=find(button.dataset.id)
+      button.toggleAttribute('data-folder-mark',!!item&&item.kind!=='book'&&isMarked(item.id))
+    }
+  }
   function markTools(){
     const box=$('.mark-tools')
     const anchor=s.hidden==='left'?$('.list .filter'):shortcutBox
     if(box.nextElementSibling!==anchor)anchor.before(box)
     box.hidden=!marking
     root.classList.toggle('marking',marking)
+    root.toggleAttribute('data-folder-mode',browseMode==='folder'&&!marking)
     box.setAttribute('role','status')
-    box.textContent=marking?(saving?'保存中 · '+saving.title:'标记模式 · 点击标题切换类型'):''
+    box.textContent=marking?(saving?'保存中 · '+saving.title:'标记模式 · 点击标题标记或取消文件夹'):''
     box.title=saving?.label||box.textContent
     if(marking&&!saving){
       const exit=document.createElement('button')
@@ -545,7 +569,7 @@ function mount(root,rows,actions={}){
       const icon=ok?iconFor(row):'?'
       const title=ok?path(id):'笔记本已关闭或文档已失效 · '+id
       return '<div class="shortcut-row" data-key="'+safe(id)+'" style="--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'">'+
-        '<button data-act="jump" data-id="'+safe(id)+'" title="'+safe(title)+'">'+icon+'<span>'+safe(label)+'</span></button>'+
+        '<button data-act="jump"'+(ok?markAttr(id):'')+' data-id="'+safe(id)+'" title="'+safe(title)+'">'+icon+'<span>'+safe(label)+'</span></button>'+
         '<button data-act="unshortcut" data-id="'+safe(id)+'" title="从快捷方式移除" aria-label="移除快捷方式 '+safe(label)+'">×</button></div>'
     }).join('')+'</div>')
     if(!shortcutsCollapsed)shortcutBox.querySelector('.shortcut-list').scrollTop=top
@@ -557,9 +581,14 @@ function mount(root,rows,actions={}){
       actions.notify?.('文档不可用，请确认笔记本已打开或刷新目录。')
       return
     }
-    const browse=row.kind==='folder'&&browseMode==='folder'
-    if(browse)actions.cancelPending?.()
-    if(reveal(id,false,browse,'shortcut')&&!browse)actions.open?.(id)
+    const browse=browseAsFolder(browseMode,isMarked(id))
+    if(browse){
+      actions.cancelPending?.()
+      if(row.hasSubDocs)s.expanded.add(id)
+    }
+    if(!reveal(id,false,browse,'shortcut'))return
+    if(!browse)actions.open?.(id)
+    else if(row.kind==='note')noteList.querySelector('.label[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'})
   }
   function drawPins(){
     if(drag?.engaged()){pinsPending=true;return}
@@ -578,7 +607,7 @@ function mount(root,rows,actions={}){
       (isDir?safe(r.title):markedTitle(r.title,query,safe))
     const style=actions.style?.(r)||{}
     const quick=(act,title,text)=>'<button class="quick" data-act="'+act+'" title="'+title+'" aria-label="'+title+'" data-id="'+safe(r.id)+'">'+text+'</button>'
-    const tools=live&&!marking?quick('more','更多操作','⋮')+quick('add','快速新建','＋'):''
+    const tools=live&&!marking?quick('more','更多操作','⋮')+quick('add',rowCreationLabel(r.kind),'＋'):''
     const count=isDir&&r.count?'<small>'+r.count+'</small>':''
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
@@ -592,7 +621,7 @@ function mount(root,rows,actions={}){
     const entry=live&&location?' data-nav-entry="'+safe(treeEntry(r))+'" data-nav-book="'+safe(location.book)+'"'+
       (source?' data-nav-source="'+safe(source)+'"':''):''
     return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+inkVars+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
-    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
+    '<button class="label"'+(r.kind==='book'?'':markAttr(r.id))+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   // A color save must not rebuild thousands of rows or cancel a drag.
   function paintLooks({looks,backgrounds,inherited}){
@@ -691,6 +720,7 @@ function mount(root,rows,actions={}){
   }
   function applyQuick(){
     if(!live)return
+    root.dataset.markStyle=prefs.options.markStyle
     root.toggleAttribute('data-nav-more',prefs.options.showMore)
     root.toggleAttribute('data-nav-add',prefs.options.showAdd)
   }
@@ -756,8 +786,7 @@ function mount(root,rows,actions={}){
     }
     if(!live) $('article').innerHTML='<div class="cap">'+svg('doc')+ '<span title="'+safe(path(s.open))+'">'+safe(path(s.open))+'</span>'+button(s.full?'less':'more',s.full?'恢复导航和列表':'展开正文','full')+'</div><div class="body"><h2>'+safe(current.title)+'</h2><p>'+safe(current.body||(current.kind==='book'?'选择中栏笔记，查看示例正文。':'这篇示例文档还没有正文。'))+'</p></div>'
     reconcileSelection()
-    const manage=!marking&&actions.commands&&dir?button('manage','文件夹管理','manage'):''
-    $('footer').innerHTML=manage+button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
+    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
       '<span class="sort-status" role="status" aria-atomic="true"></span>'+button('undo','撤销排序','undo')+
       (live&&actions.locate?button('locate','定位当前笔记','locate'):'')+
       (live?button('reset','刷新文档树','refresh'):'<em>示例数据</em>'+button('reset','重置预览','reset'))
@@ -883,6 +912,11 @@ function mount(root,rows,actions={}){
     }
   }
   function chooseTitle(id,act,choice,detail){
+    if(choice==='keep'||(choice==='toggle'&&browseMode==='folder'&&detail>1)){
+      actions.cancelPending?.()
+      clearSelection()
+      return
+    }
     const directory=act==='dir'
     const switched=directory&&s.dir!==id
     anchor=beginTitle(selected,id)
@@ -923,7 +957,7 @@ function mount(root,rows,actions={}){
       const keep=live&&!directory&&detail===1&&!searching&&!fixedIds.has(id)
       actions.open?.(id,keep?retainTitle(id):undefined)
     }
-    change(s,act,id,live&&browsing?'folder':browseMode)
+    change(s,act,id,live&&browsing?'folder':'normal')
     draw()
     if(directory)restore(switched)
     save()
@@ -948,7 +982,7 @@ function mount(root,rows,actions={}){
     const title=act==='dir'||act==='note'
     menuRevision++
     if(!title||marking||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)titleGate.cancel()
-    if(marking&&['add','more','native-sort','manage','undo'].includes(act))return
+    if(marking&&['add','more','native-sort','undo'].includes(act))return
     if(saving&&['mode','dir','note'].includes(act))return
     if(act==='note'&&e.detail===1&&!marking&&!searching&&!fixedIds.has(id)){
       target.focus({preventScroll:true})
@@ -987,7 +1021,8 @@ function mount(root,rows,actions={}){
       else if(act==='more')menu(id,left,bottom,true)
       else if(find(id)&&visible(id)){
         const parent=describeTarget(id,find)
-        actions.commands([id],parent.book,parent.kind,{parent}).find(i=>i.key==='new-note')?.click()
+        const key=parent.kind==='note'?'new-note':'new-folder'
+        actions.commands([id],parent.book,parent.kind,{parent,openCreated:actions.openCreated}).find(i=>i.key===key)?.click()
       }
       return
     }
@@ -1034,13 +1069,6 @@ function mount(root,rows,actions={}){
       if(!target.hidden&&!actions.waitingForTree?.())actions.undo?.(rows,{root,navigationRevision:revision,current:()=>!disposed&&!marking&&rows===prior&&root.isConnected})
       return
     }
-    if(act==='manage'){
-      // SiYuan closes the newly opened menu if this same click reaches the document.
-      e.stopPropagation()
-      const rect=target.getBoundingClientRect()
-      menu(selected.values().next().value??s.dir,rect.left,rect.bottom)
-      return
-    }
     if(actions.commands&&['dir','note'].includes(act)&&find(id)?.kind!=='book'&&
        (e.metaKey||e.ctrlKey||e.shiftKey)){
       const list=target.closest('.scroll')
@@ -1056,7 +1084,13 @@ function mount(root,rows,actions={}){
       const children=!!target.closest('.row')?.querySelector('[data-act=toggle]')
       const mode=actions.parentTitleMode?.()??0
       const folders=act==='note'&&!query&&!children&&mode!==0&&rows.some(r=>r.parentId===id&&r.kind==='folder')
-      const args={kind:item.kind,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
+      const marked=isMarked(id)
+      if(query&&act==='note'&&browseAsFolder(browseMode,marked)&&item.hasSubDocs){
+        titleGate.cancel()
+        jump(id)
+        return
+      }
+      const args={kind:item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
       const choice=titleAction(args)
       if(choice==='delay'){
         // Change the modifier-click anchor now. Only opening/toggling waits.
@@ -1157,7 +1191,7 @@ function mount(root,rows,actions={}){
       leftTop=0
     }
     applyQuick()
-    if(live&&Object.keys(prev).every(k=>['showMore','showAdd'].includes(k)||prev[k]===prefs.options[k]))return
+    if(live&&Object.keys(prev).every(k=>['showMore','showAdd','markStyle'].includes(k)||prev[k]===prefs.options[k]))return
     // A tint-only change must not replace focused nodes or clear multiselect.
     if(live&&prev.purpleSelection!==prefs.options.purpleSelection){
       root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
@@ -1399,6 +1433,7 @@ function mount(root,rows,actions={}){
   dispose.find=find
   dispose.engaged=gesturing
   dispose.paintLooks=paintLooks
+  dispose.paintMarks=paintMarks
   dispose.repaint=draw
   dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
   dispose.reveal=reveal
@@ -1420,4 +1455,4 @@ function mount(root,rows,actions={}){
   dispose.sortStatus=sortStatus
   return dispose
 }
-module.exports={scrollInput,hasSavedScroll,mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}
+module.exports={browseAsFolder,scrollInput,hasSavedScroll,mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}

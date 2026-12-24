@@ -36,7 +36,7 @@ function applyPlacement(row,placement){
   row.kind=placement==='invalid'?'note':resolveKind(placement,row.sourceDepth,row.depthLimit)
 }
 // Mutate only newly built snapshots. A hidden/collapsed ancestor still counts.
-function projectPlacement(rows,limit){
+function projectPlacement(rows,limit,requireFolderChain=false){
   const byId=new Map(rows.map(row=>[row.id,row])),depths=new Map()
   if(byId.size!==rows.length)throw Error('文档 ID 重复')
   for(const row of rows){
@@ -56,6 +56,8 @@ function projectPlacement(rows,limit){
       doc.depthLimit=limit
       depths.set(doc.id,depth)
       applyPlacement(doc,placementOf(doc))
+      // Keep the saved ID membership even when a note ancestor hides it.
+      if(requireFolderChain&&doc.kind==='folder'&&byId.get(doc.parentId).kind==='note')doc.kind='note'
     }
   }
   return rows

@@ -4,7 +4,7 @@ const {createWelcome,bindWelcomeOpen}=require('./welcome')
 const dockType='TwoNavigatorDock'
 const {notebookAction}=require('./notebook')
 const {workspaceChoices}=require('./choices')
-const {projectPlacement}=require('./document-tree')
+const {createPlacementStore,placementActions}=require('./placement-store')
 const {createHost,readNavigation,readRecovery,latestReads,serialOpener,metadataSorts,removalAudit,bindChanges,bindLocator}=require('./host')
 const {bindMoveCommands}=require('./hotkeys')
 const {escapeNavMessage,folderUI}=require('./folder-ui')
@@ -12,7 +12,7 @@ const {layoutScope,createPreferences}=require('./preferences')
 const {createMoveService,createSortQueue}=require('./moves')
 const {createMoveHistory,createHierarchyWriter}=require('./hierarchy-service')
 const {createShortcutStore}=require('./shortcuts')
-const {prepareDisplayRows,describeTarget,createFolderService,instantMarker}=require('./folders')
+const {describeTarget,createFolderService,instantMarker}=require('./folders')
 const {appearanceStore}=require('./appearance')
 const {mount}=require('./view')
 const {watchRemovalConfirmation,treeMenuItems,showTreeMenu,navigatorMenuLabel,navigatorSymbol,addNavigatorMenu}=require('./native-menu')
@@ -29,20 +29,21 @@ async function request(url,body){
 }
 
 function setupFolderActions(plugin,scope){
-  let active=true,delayed
+  let active=true,delayed,organizing=false
   const pendingViews=new Set()
   const listeners=new Set(),sortListeners=new Set(),shortcuts=createShortcutStore(scope,undefined,plugin.store,m=>showMessage(m,4000))
   let menuEpoch=0
   const token=plugin.store.token
   const editable=origin=>active&&plugin.store.editable(origin)
   const notebook=notebookAction({Dialog,request,token,maxTitle:Constants?.SIZE_TITLE,
-    canWrite:origin=>editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
+    canWrite:origin=>!organizing&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
     refresh:books=>{bindWorkspace(books);refreshAfterWrite()},notify:text=>showMessage(text,4200)})
-  const canWrite=origin=>editable(origin)&&!notebook.occupied()
-  const getDepth=()=>plugin.prefs.choices.depth
-  const service=createFolderService({request,canWrite,token,getDepth,newId:()=>window.Lute.NewNodeID()})
+  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing
+  const layout=plugin.placements
   const history=createMoveHistory()
-  const host=createHost(request,null,history,getDepth)
+  const host=createHost(request,null,history,undefined,bindWorkspace,layout)
+  const actions=placementActions(layout,host.readTree,request,origin=>editable(origin)&&!notebook.occupied())
+  const service=createFolderService({request,canWrite,token,layout,actions,load:host.readTree,newId:()=>window.Lute.NewNodeID()})
   const relocate=createHierarchyWriter({request,history,readMoveScope:host.readMoveScope})
   const writer=createMoveService({request,canWrite,token,relocate,readSortScope:host.readSortScope,checkTargets:host.checkTargets})
   const moves=createSortQueue({
@@ -59,14 +60,13 @@ function setupFolderActions(plugin,scope){
     onNotice:message=>showMessage(escapeNavMessage(message),4000),
     onError:(...args)=>ui.moveError(...args)
   })
-  // First paint in a newly opened dock may still see the pre-conversion
-  // SQL marker. Remember only which values need a live attribute check.
-  const painters=new Set(),confirmedKinds=new Map()
+  const painters=new Set()
   function refreshAfterWrite(id,kind,confirmedIds=[]){
     if(!active)return
-    for(const target of confirmedIds)confirmedKinds.set(target,kind)
-    if(id&&kind==='folder')confirmedKinds.set(id,kind)
     for(const fn of listeners)fn(id,kind,confirmedIds)
+    // A verified placement has no pending native attribute write. Keep the
+    // immediate refresh, and leave any earlier creation's delayed read intact.
+    if(confirmedIds.length)return
     clearTimeout(delayed)
     delayed=setTimeout(()=>listeners.forEach(fn=>fn()),1600)
   }
@@ -75,8 +75,7 @@ function setupFolderActions(plugin,scope){
     return !state.pending&&!state.blocked&&!pendingViews.size
   }
   const marker=instantMarker({
-    service,allow:()=>canWrite()&&orderReady()&&!ui.occupied()&&!look.occupied(),
-    changed:(id,kind)=>refreshAfterWrite(id,kind,id?[id]:[]),
+    service,db:plugin.store,allow:origin=>canWrite(origin)&&orderReady()&&!ui.occupied()&&!look.occupied(),
     notify:(message,ms=4000)=>showMessage(escapeNavMessage(message),ms)
   })
   const available=origin=>canWrite(origin)&&!marker.busy()
@@ -115,7 +114,7 @@ function setupFolderActions(plugin,scope){
       own?showNative.kindFor:null,own?showNative.appearance:null,own?showNative.commandGuard(detail.items):null,own?null:service.menuPlacement,
       own?showNative.targetsFor(detail.items):null)
   }
-  function treeMenu(ids,find,x,y,kind,sort=false,stillSelected=()=>true){
+  function treeMenu(ids,find,x,y,kind,sort=false,stillSelected=()=>true,openCreated){
     if(sort&&!canWrite()){if(active)showMessage('只读模式下不能更改思源排序');return}
     if(!active)return
     if(marker.busy()||ui.occupied()||look.occupied()){showMessage('请先完成当前操作');return}
@@ -142,6 +141,7 @@ function setupFolderActions(plugin,scope){
     const [target]=targets
     const edit=()=>look.open(target)
     edit.parent=target
+    edit.openCreated=openCreated
     edit.current=()=>{
       if(valid())return true
       if(active)showMessage('条目或状态已变化，请刷新后重选。')
@@ -163,22 +163,30 @@ function setupFolderActions(plugin,scope){
     menu.open({x,y})
     if(accent)menu.element?.querySelectorAll?.('.b3-menu__item').forEach(n=>n.classList.add('two-nav-command'))
   }
-  plugin.prefs.changeDepth=(value,probe=false,confirmed=false)=>{
-    if(!active||!confirmed&&(notebook.occupied()||!orderReady()||marker.busy()||ui.occupied()||look.occupied())){
-      showMessage('请完成当前操作或核对文档树后再调整目录层级。')
-      return false
-    }
-    if(probe)return true
+  function layoutChanged(group,value,external){
+    if(!active||group!=='placements'||!external)return
     ++menuEpoch
-    moves.invalidate()
-    plugin.prefs.choices.acceptDepth(value)
-    for(const fn of listeners)fn(null,null,[],value)
-    return true
+    for(const fn of listeners)fn()
+  }
+  plugin.store.listeners.add(layoutChanged)
+  plugin.prefs.organize={
+    capture(){
+      return {origin:token(),base:layout.snapshot()}
+    },
+    async apply(limit,{origin,base},live){
+      if(!live()||!available(origin)||!orderReady()||ui.occupied()||look.occupied())
+        throw Error('当前只读或忙碌，请稍后再整理')
+      organizing=true
+      ++menuEpoch
+      moves.invalidate()
+      try{return await actions.arrange(limit,base,origin,live)}
+      finally{organizing=false;refreshAfterWrite()}
+    }
   }
   plugin.eventBus.on('open-menu-doctree',nativeMenu)
   return {
     treeMenu:typeof openDocTreeMenu==='function'?treeMenu:null,
-    bindWorkspace,pendingViews,shortcuts,confirmedKinds,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
+    bindWorkspace,pendingViews,shortcuts,isMarked:marker.isMarked,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
     modeMenu:popupMenu,
     notebookMenu(x,y){
       if(!available()||!orderReady()||ui.occupied()||look.occupied()){
@@ -193,6 +201,7 @@ function setupFolderActions(plugin,scope){
     },
     dispose(){
       active=false
+      plugin.store.listeners.delete(layoutChanged)
       notebook.dispose()
       look.dispose()
       painters.clear()
@@ -213,7 +222,7 @@ function attachDock(plugin,element){
   root.className='two-nav-panel live'
   root.setAttribute('aria-label','Two Navigator')
   element.replaceChildren(root)
-  const host=createHost(request,id=>openTab({app:plugin.app,doc:{id}}),null,()=>plugin.prefs.choices.depth,plugin.folderActions.bindWorkspace)
+  const host=createHost(request,(id,action)=>openTab({app:plugin.app,doc:action?{id,action}:{id}}),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
   const opener=serialOpener(host.openDocument,()=>{
     showMessage('打开文档失败，请刷新目录后重试。',4500,'error')
   })
@@ -304,9 +313,12 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,restored:locator.restored,
+        openCreated(id){
+          if(!disposed&&root.isConnected)opener.open(id,undefined,[Constants.CB_GET_CONTEXT,Constants.CB_GET_OPENNEW])
+        },
         open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
@@ -334,7 +346,7 @@ function attachDock(plugin,element){
   let passiveRefresh=false,finishing,awaitingTree=false
   const showStatus=()=>view?.sortStatus(awaitingTree?
     {pending:finishing?1:0,hierarchy:true,blocked:!finishing,undo:''}:folders.moves.status())
-  const prepare=(rows,signal)=>prepareDisplayRows(rows,view?.find,request,signal,folders.confirmedKinds)
+  const prepare=(rows,signal)=>{signal.throwIfAborted();return plugin.placements.project(rows.map(r=>({...r})))}
   const reads=latestReads(({rows,ticket,verified,change,focus,revision})=>{
     if(ticket&&!folders.moves.sameFailure(ticket))return
     if(rows===lastRows)return
@@ -353,13 +365,14 @@ function attachDock(plugin,element){
     if(!change)locator.sync()
   },error=>{
     console.warn('[siyuan-two-navigator]',error.message)
-    if(!view)startup('未能读取完整文档树。',true)
+    if(!view)startup('未能读取完整文档树。'+error.message,true)
     else showMessage('刷新失败，暂时保留上一次的目录。请点击侧栏底部刷新。',4500,'error')
   })
   async function refresh(indexOnly=false){
     if(disposed)return
     syncIcons()
     if(indexOnly!==true){
+      if(!plugin.store.ok('placements')||!plugin.store.ok('folder-marks')||!plugin.store.ok('settings')||!plugin.store.ok('settings-extra'))plugin.store.schedule()
       force=true
       // A change during readback invalidates even an already-read proof
       // awaiting folder attribute checks. Retain the block for the next read.
@@ -390,23 +403,11 @@ function attachDock(plugin,element){
     }
   }
   startup('正在读取思源文档树…')
-  function afterWrite(id,kind,confirmedIds=[],depth){
-    if(depth!==undefined){
-      reads.cancel()
-      pending=null
-      if(lastRows){
-        const selected=view?.currentItem?.()
-        render(projectPlacement(lastRows.map(r=>({...r})),depth))
-        if(selected&&view?.find(selected))view.reveal(selected,false,false,'created')
-      }
-    }
+  function afterWrite(id,kind,confirmedIds=[]){
     const instant=confirmedIds.length>0
     if(instant||id)reads.cancel()
     if(instant&&id&&lastRows){
-      // Paint the confirmed subset together. Failures and newly created
-      // documents must wait for a real tree read. Only the first ID leads.
-      const targets=new Set(confirmedIds)
-      const updated=lastRows.map(r=>targets.has(r.id)&&r.kind!=='book'?{...r,kind,placement:kind}:r)
+      const updated=plugin.placements.project(lastRows.map(r=>({...r})))
       render(updated)
     }
     if(id){
@@ -417,6 +418,10 @@ function attachDock(plugin,element){
     refresh()
   }
   folders.listeners.add(afterWrite)
+  function marksChanged(group){
+    if(group==='folder-marks'&&!disposed)view?.paintMarks()
+  }
+  plugin.store.listeners.add(marksChanged)
   function sorted(rows,status,previous,change){
     if(disposed)return
     if(change?.phase==='recovered'&&change.root!==root){
@@ -499,6 +504,7 @@ function attachDock(plugin,element){
     unbind()
     folders.pendingViews.delete(root)
     folders.listeners.delete(afterWrite)
+    plugin.store.listeners.delete(marksChanged)
     folders.sortListeners.delete(sorted)
     observer.disconnect()
     folders.painters.delete(paintAppearance)
@@ -523,12 +529,13 @@ module.exports=class SiYuanNavigator extends Plugin{
       if(this.stopped)return
     }
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    const db=this.store=createClient(this,'0.1.33',warn)
-    const groups=['notebook-colors','document-colors','recent','settings','shortcuts','tree','width','scroll','tutorial']
+    const db=this.store=createClient(this,'0.1.34',warn)
+    const groups=['placements','folder-marks','notebook-colors','document-colors','recent','settings','settings-extra','shortcuts','tree','width','scroll','tutorial']
     const choices=workspaceChoices(window.siyuan,request,'siyuan-two-navigator',2,warn)
     await Promise.all([choices.load(),db.readAll(groups)])
     if(this.stopped){choices.dispose();return}
     choices.acceptDepth(db.get('settings').depth)
+    this.placements=createPlacementStore(db,request,message=>warn(escapeNavMessage(message)))
     this.prefs=createPreferences(scope,undefined,warn,false,choices,db)
     const armWelcome=()=>{
       this.welcomeOpen?.dispose()

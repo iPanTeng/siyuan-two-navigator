@@ -18,15 +18,16 @@ function option(name,title,tip=''){
 function settingsHTML({choices,preview,db},sort){
   const pages=[]
   const depth=`<div class="np-depth">
-    <div class="np-between"><span>默认目录层级</span>
+    <div class="np-between"><span>自动整理目录层级</span>
       <div class="np-step">
         <button type="button" data-step="-1" aria-label="减少一级">${symbol('minus')}</button>
-        <label><input type="number" name="depth" aria-label="默认目录层级" min="0" max="9007199254740991" step="1" required>级</label>
+        <label><input type="number" name="depth" aria-label="自动整理目录层级" min="0" max="9007199254740991" step="1" required>级</label>
         <button type="button" data-step="1" aria-label="增加一级">${symbol('plus')}</button>
       </div>
+      <button type="button" data-arrange>整理</button>
     </div>
     <div class="np-example"></div>
-    <small>设为 0 时仅手动指定。手动选择始终优先。</small>
+    <small role="status" class="np-summary">对所有笔记本整理一次。之后可以手动调整。</small>
   </div>`
   const note=preview?'':'在笔记栏打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。'
   pages.push(['general','常规设置',`${choices?depth:''}
@@ -37,6 +38,14 @@ function settingsHTML({choices,preview,db},sort){
     ${option('nested','搜索包含下级笔记','搜索当前目录及下级笔记的标题，不跨文件夹。')}
     ${preview?'':option('auto','自动定位当前笔记','切换笔记时，双栏导航会自动定位到这篇笔记。')}`])
   if(!preview)pages.push(['paint','外观与操作',`<h3>外观与操作</h3>
+    <label class="np-sort">
+      <span class="np-between">文件夹标记样式<select name="markStyle" aria-label="文件夹标记样式">
+        <option value="line">底部横线</option>
+        <option value="dot">中间小点</option>
+        <option value="none">无任何提示</option>
+      </select></span>
+      <small>只影响标记模式和文件夹模式下的图标，隐藏提示会保留已有标记。</small>
+    </label>
     ${option('purpleSelection','选中和悬停时显示紫色')}
     ${option('showMore','行尾显示 <span class="np-key">'+icon('dots')+'</span> 更多操作')}
     ${option('showAdd','行尾显示 <span class="np-key">'+symbol('plus')+'</span> 快速新建')}`])
@@ -64,13 +73,22 @@ function settingsHTML({choices,preview,db},sort){
     <div class="two-nav-actions"><button>${icon('reset')}恢复默认</button>
       ${preview?'':'<span>'+symbol('cloud')+'设置可随思源同步</span>'}
       <button>取消</button><button class="primary">保存</button>
-    </div>`
+    </div>
+    ${choices?`<dialog class="two-nav-dialog np-confirm" aria-label="整理所有笔记本">
+      <h2>整理所有笔记本？</h2>
+      <p data-rule></p>
+      <p>包括已关闭的笔记本。已有的手动分栏会被覆盖，文档的实际位置不变。本次只整理一次。</p>
+      <div class="np-confirm-actions">
+        <button type="button" data-back autofocus>取消</button>
+        <button type="button" class="primary" data-confirm>确认整理</button>
+      </div>
+    </dialog>`:''}`
 }
 
 // Illustrate the automatic placement rule using the tutorial's fictional notes.
 function depthExample(n){
   if(!Number.isSafeInteger(n)||n<0)return '<small>请输入不小于 0 的整数。</small>'
-  const message=n===0?'只把手动指定的目录放在左栏。':n===2?'从笔记本往下数，前两级在左栏，第三级起在右栏。':
+  const message=n===0?'所有文档都将进入笔记栏。':n===2?'从笔记本往下数，前两级在左栏，第三级起在右栏。':
     '从笔记本往下数，前 '+n+' 级在左栏，其余在右栏。'
   const row=(glyph,title,level,active=false,open=false)=>
     `<div class="np-line np-indent-${level}${active?' np-active':''}">${open?icon('down'):''}${icon(glyph)}${title}</div>`

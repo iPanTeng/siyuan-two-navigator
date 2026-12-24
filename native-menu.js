@@ -1,3 +1,4 @@
+const {rowCreationLabel}=require('./folder-ui')
 // Desktop openDocTreeMenu distinguishes a notebook by the absence of id.
 // Use the source parent chain, never the visible depth or the current editor.
 function treeMenuItems(ids,find,rootDoc=false){
@@ -237,9 +238,10 @@ function promoteNavigator(win,kind,count=1){
   if(!nested||!owner.parentElement||!list.ownerDocument)return
   const nodes=[...nested.children]
   const names=nodes.map(label)
-  const allowed=kind==='book'?['新建文档','新建文件夹','外观设置']:
-    ['新建文档','新建子文件夹',kind==='note'?'显示在目录栏':'显示在笔记栏','外观设置','添加到快捷方式','从快捷方式移除']
-  if(!names.includes('新建文档')||!names.includes('外观设置')||
+  const createLabel=rowCreationLabel(kind)
+  const allowed=kind==='book'?[createLabel,'外观设置']:
+    [createLabel,kind==='note'?'显示在目录栏':'显示在笔记栏','外观设置','添加到快捷方式','从快捷方式移除']
+  if(!names.includes(createLabel)||!names.includes('外观设置')||
      names.some(n=>!allowed.includes(n))||new Set(names).size!==names.length||
      names.includes('添加到快捷方式')&&names.includes('从快捷方式移除'))return
   const separator=list.ownerDocument.createElement('div')
@@ -304,13 +306,13 @@ function addNavigatorMenu(detail,commands,kindFor,appearance,current,resolveTarg
     }})
     return
   }
-  const source=commands(ids,scope,kind,{parent:own?edit.parent:undefined,expected})
+  const source=commands(ids,scope,kind,{parent:own?edit.parent:undefined,openCreated:own?edit.openCreated:undefined,expected})
   const submenu=[]
   if(own){
-    // Keep sibling creation and third-party entries untouched. No scan on these rows.
+    // Keep sibling creation and third-party entries untouched.
     for(const key of ['new-note','new-folder','mark','unmark']){
       const item=source.find(v=>v.key===key)
-      if(item)submenu.push({...item,label:key==='new-folder'&&!isBook?'新建子文件夹':item.label})
+      if(item)submenu.push({...item})
     }
     submenu.push({label:'外观设置',icon:'iconSettings',click:edit})
     if(!isBook&&edit.shortcut)submenu.push(edit.shortcut)

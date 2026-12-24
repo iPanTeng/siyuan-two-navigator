@@ -183,7 +183,7 @@ function createClient(plugin,version,notify){
    clearTimeout(timer);timer=setTimeout(flush,50)
  }
  rpc?.bind('j1Changed',schedule)
- return {read,readAll,save,editable:session.editable,token:session.token,get:g=>cache.get(g)||{},ok:g=>cache.has(g)&&!faults.has(g),schedule,listeners,
+ return {read,readAll,save,valid:session.valid,editable:session.editable,token:session.token,get:g=>cache.get(g)||{},ok:g=>cache.has(g)&&!faults.has(g),schedule,listeners,
    close(){closed=true;clearTimeout(timer);rpc?.unbind('j1Changed',schedule);disconnect();session.close();listeners.clear()}}
 }
 module.exports={createClient}

@@ -15,16 +15,26 @@ function createWriter(nav,io){
  const setting=(k,v)=>k==='depth'?Number.isSafeInteger(v)&&v>=0:
    k==='density'?['compact','standard'].includes(v):k==='displaySort'?['native','asc','desc'].includes(v):
    ['auto','nested','showMore','showAdd','purpleSelection','rememberTree','rememberWidth','rememberScroll'].includes(k)&&typeof v==='boolean'
+ // Keep settings.json compatible with 0.1.33. Only extensions accept unknown disk keys.
+ const extraSettings={markStyle:v=>['line','dot','none'].includes(v)}
  const look=(k,v)=>id(k)&&record(v)&&Object.keys(v).length>0&&only(v,['color','background','backgroundOpacity'])&&
    (!own(v,'color')||ink(v.color))&&(!own(v,'background')||ink(v.background))&&
    (!own(v,'backgroundOpacity')||own(v,'background')&&Number.isInteger(v.backgroundOpacity)&&v.backgroundOpacity>=0&&v.backgroundOpacity<=100)
  const switches=['left-dock','right-dock','wolai-backlinks','blue-topaz-headings','wolai-indent','heading-tab','wolai-outline','folder-tree']
- const groups=nav?['settings','notebook-colors','document-colors','shortcuts']:[...switches,'heading-indent']
+ const groups=nav?['settings','settings-extra','notebook-colors','document-colors','shortcuts','placements','folder-marks']:[...switches,'heading-indent']
  const local=nav?['tree','width','scroll','recent','tutorial']:['panel/left','panel/right']
  const isLook=g=>g.endsWith('-colors')
  function valid(g,a){
    check(record(a))
-   if(g==='shortcuts')check(only(a,['ids'])&&Array.isArray(a.ids)&&a.ids.every(id)&&new Set(a.ids).size===a.ids.length)
+   if(g==='settings-extra'){
+     for(const [key,validate] of Object.entries(extraSettings))if(own(a,key))check(validate(a[key]))
+   }else if(g==='placements'){
+     check(only(a,['layout'])&&only(a.layout,['books','folders']))
+     const {books,folders}=a.layout
+     check(Array.isArray(books)&&books.length>0&&Array.isArray(folders))
+     const ids=books.concat(folders)
+     check(ids.every(id)&&new Set(ids).size===ids.length)
+   }else if(g==='shortcuts'||g==='folder-marks')check(only(a,['ids'])&&Array.isArray(a.ids)&&a.ids.every(id)&&new Set(a.ids).size===a.ids.length)
    else if(switches.includes(g))check(only(a,['enabled'])&&typeof a.enabled==='boolean')
    else if(local.includes(g)){
      if(g.startsWith('panel/'))check(only(a,['type'])&&typeof a.type==='string'&&/^[^"\\\x00-\x1f]{1,256}$/.test(a.type))
@@ -97,6 +107,8 @@ function createWriter(nav,io){
    for(const [k,v] of Object.entries(patch)){
      check(!['__proto__','constructor','prototype'].includes(k))
      if(here)continue
+     // next started from the latest disk value. Never let a stale client replace unknown fields.
+     if(g==='settings-extra')check(own(extraSettings,k)&&extraSettings[k](v))
      if(isLook(g)){
        check(look(k,v))
        const old=value[k]||{},prior=base[k]||{}
@@ -169,9 +181,10 @@ function start(host,version){
  const name=host.plugin.name,nav=name==='siyuan-two-navigator',root=name+'/j1-local-v1/'
  if(host.plugin.version!==version)throw Error('插件版本不符')
  const sessions=new Map()
- // A listed Toolbox file is existing data even if its first read fails.
+ // Remember protected files even if their first read fails.
  // Keep this evidence in memory only. Durable receipts still require a valid read.
  const observed=new Set()
+ const protect=file=>!nav||['placements.json','folder-marks.json','settings-extra.json'].includes(file)
  let closed=false
  function check(q){
    if(closed||sessions.get(q.session)!==q.app||!q.app||!(Date.now()<=q.until))throw Error('会话已结束')
@@ -206,14 +219,14 @@ function start(host,version){
    async read(file,q){
      check(q)
      const found=(await host.storage.list('.')).filter(f=>f.name.toLowerCase()===file)
-     if(!nav&&found.length)observed.add(file)
+     if(protect(file)&&found.length)observed.add(file)
      if(!found.length){
        if(observed.has(file))throw Error('已有配置缺失')
        try{await host.storage.get(file)}catch(e){
          if(/no such file or directory|cannot find the file specified|找不到指定的文件/i.test(String(e)))return
          throw e
        }
-       if(!nav)observed.add(file)
+       if(protect(file))observed.add(file)
        throw Error('目录已变')
      }
      if(found.length!==1||found[0].name!==file||found[0].isDir||found[0].isSymlink)throw Error('文件路径异常')
@@ -253,5 +266,5 @@ function start(host,version){
 }
 
 if(siyuan.plugin.name!=="siyuan-two-navigator")throw Error('插件身份不符')
-start(siyuan,"0.1.33")
+start(siyuan,"0.1.34")
 })()

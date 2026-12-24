@@ -4,7 +4,8 @@ const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题�
 function optionsFor(value={}){
   const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
-  return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
+  const markStyle=['dot','none'].includes(value?.markStyle)?value.markStyle:'line'
+  return {...defaults,markStyle,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
 function layoutFor(raw,options,find){
   const data=raw||{},out={}
@@ -35,7 +36,14 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
   // Only the standalone preview and explicitly injected adapters use a key.
   const keyFor=workspace=>preview?'two-nav-horizontal-v3':io&&'layout/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
-  if(db)raw={options:db.get('settings'),layout:{...db.get('tree'),...db.get('width'),...db.get('scroll')}}
+  // Unknown extension keys must never override a standard preference.
+  const extraKeys=['markStyle']
+  function combined(settings,extra){
+    const options={...settings}
+    for(const key of extraKeys)options[key]=extra?.[key]
+    return options
+  }
+  if(db)raw={options:combined(db.get('settings'),db.get('settings-extra')),layout:{...db.get('tree'),...db.get('width'),...db.get('scroll')}}
   else try{
     if(workspace===null)throw Error('No workspace identity')
     if(preview)io??=window.localStorage
@@ -111,16 +119,21 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       const box=dialog=document.createElement('dialog')
       box.className='two-nav-dialog two-nav-preferences'
       box.setAttribute('aria-label','Two Navigator 设置')
-      const origin=db&&{options:{...store.options},base:db.get('settings'),depth:choices.depth}
+      const origin=db&&{options:{...store.options},base:db.get('settings'),extra:db.get('settings-extra'),depth:choices.depth}
       box.innerHTML=settingsHTML({choices,preview,db},sortOptions())
       const depth=box.querySelector('input[name="depth"]')
-      const sort=box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
+      const sort=box.querySelector('select[name=sort]')??box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
+      const markStyle=box.querySelector('select[name=markStyle]')
       const replay=checks.find(input=>input.name==='replayWelcome')
       const inputs=checks.filter(input=>input!==replay)
       if(depth)depth.value=String(choices.depth)
       const view=bindSettings(box,depth)
       let resetDensity=false
-      function fill(opts){if(sort)sort.value=opts.sort;for(const input of inputs)input.checked=opts[input.name]}
+      function fill(opts){
+        if(sort)sort.value=opts.sort
+        if(markStyle)markStyle.value=opts.markStyle
+        for(const input of inputs)input.checked=opts[input.name]
+      }
       fill(store.options)
       const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
       // This one-shot action belongs to this workspace, never to settings.json.
@@ -166,25 +179,15 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         if(!save.disabled)box.close()
       }
       box.oncancel=event=>{if(save.disabled)event.preventDefault()}
-      const controls=[...view.buttons,...checks,depth,sort,save,reset,cancel].filter(Boolean)
+      const controls=[...view.buttons,...checks,depth,sort,markStyle,save,reset,cancel].filter(Boolean)
+      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open)
       save.onclick=async()=>{
         if(save.disabled||dialog!==box)return
-        if(depth){
-          const value=depth.valueAsNumber
-          if(!depth.validity.valid||!Number.isSafeInteger(value)||value<0){
-            view.select('general')
-            depth.focus()
-            depth.reportValidity()
-            notify?.('目录层级应为非负整数。')
-            return
-          }
-          if(value!==(origin?.depth??choices.depth)&&!store.changeDepth(value,true))return
-        }
-        const value={sort:sort?.value,density:resetDensity?'standard':store.options.density}
+        const value={sort:sort?.value,markStyle:markStyle?.value??store.options.markStyle,density:resetDensity?'standard':store.options.density}
         for(const input of inputs)value[input.name]=input.checked
         for(const el of controls)el.disabled=true
         try{
-          const ok=await store.apply(value,resetDensity?'reset':undefined,depth?.valueAsNumber,origin)
+          const ok=await store.apply(value,resetDensity?'reset':undefined,undefined,origin)
           if(ok===false||dialog!==box||!box.isConnected)return
           if(replay){
             resetDensity=false
@@ -277,27 +280,43 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     }))
   }
   async function applySettings(value,intent,depth,origin){
-    const previous=origin?.options||store.options,next=optionsFor(value),patch={}
-    const reset=intent==='reset'
-    for(const k of Object.keys(next))if(reset||next[k]!==previous[k]||k===intent)patch[k==='sort'?'displaySort':k]=next[k]
-    if(depth!==undefined&&(reset||depth!==(origin?.depth??choices.depth)))patch.depth=depth
+    const previous=origin?.options||store.options,next=optionsFor(value)
+    const reset=intent==='reset',token=db.token?.()
+    const normal={},extra={}
+    for(const key of Object.keys(next)){
+      if(!reset&&next[key]===previous[key]&&key!==intent)continue
+      const patch=extraKeys.includes(key)?extra:normal
+      patch[key==='sort'?'displaySort':key]=next[key]
+    }
+    // Snapshot both bases before the first await. Each file has its own acknowledgement.
+    const writes=[
+      ['settings',normal,'base',origin?.base??db.get('settings')],
+      ['settings-extra',extra,'extra',origin?.extra??db.get('settings-extra')]
+    ]
+    let savedNormal=false
     try{
-      if(Object.keys(patch).length)await db.save('settings',patch,origin?.base??db.get('settings'))
+      for(const [group,patch,slot,base] of writes){
+        if(!Object.keys(patch).length)continue
+        if(closed||token!==db.token?.())throw Error('会话已变化，请重新打开设置。')
+        if(!await db.save(group,patch,base))return false
+        savedNormal=group==='settings'
+        // Keep a failed second save retryable without claiming peer updates.
+        if(origin){
+          origin[slot]={...base,...patch}
+          for(const [key,v] of Object.entries(patch))origin.options[key==='displaySort'?'sort':key]=v
+        }
+      }
       if(reset){
         delete store.layout.left
         delete store.layout.positions
         for(const fn of listeners)fn(store.options,true)
         await Promise.all(Object.keys(layoutKeys).map(clearLayout))
       }
-      // If the independent replay save fails, a retry must start from the
-      // options just saved, without taking ownership of any peer changes.
-      if(origin){
-        origin.base={...origin.base,...patch}
-        origin.options=next
-        if(depth!==undefined)origin.depth=depth
-      }
       return true
-    }catch(e){notify?.(e.message);return false}
+    }catch(e){
+      notify?.((savedNormal?'常规设置已保存，文件夹标记样式未确认。':'')+e.message)
+      return false
+    }
   }
   function receive(g,values,external,was){
     if(closed)return
@@ -312,14 +331,18 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       }
       return
     }
-    if(g!=='settings')return
+    if(g!=='settings'&&g!=='settings-extra')return
     const prev=store.options
-    store.options=optionsFor({...values,sort:values.displaySort})
+    const settings=g==='settings'?values:db.get('settings')
+    const extra=g==='settings-extra'?values:db.get('settings-extra')
+    store.options=optionsFor({...combined(settings,extra),sort:settings?.displaySort})
     refreshing=true
     try{
-      for(const [group,key] of Object.entries(memory))if(!store.options[key]&&prev[key])clearLayout(group)
-      store.layout=layoutFor(store.layout,store.options)
-      if(values.depth!==choices.depth)store.changeDepth?.(values.depth??choices.defaultDepth,false,true)
+      if(g==='settings'){
+        for(const [group,key] of Object.entries(memory))if(!store.options[key]&&prev[key])clearLayout(group)
+        store.layout=layoutFor(store.layout,store.options)
+        choices.acceptDepth?.(values.depth)
+      }
       if(Object.keys(prev).some(k=>prev[k]!==store.options[k]))for(const fn of listeners)fn(prev)
     }finally{refreshing=false}
   }
@@ -334,3 +357,58 @@ function sortOptions(){
   return Object.entries(navigatorSorts).map(([key,title])=>'<option value="'+key+'">'+title+'</option>').join('')
 }
 module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,createPreferences}
+
+// This action is independent of the general settings Save / Reset buttons.
+function bindOrganizer(box,depth,controls,organize,live){
+  const button=box.querySelector('[data-arrange]'),status=box.querySelector('.np-summary')
+  const prompt=box.querySelector('.np-confirm'),rule=prompt.querySelector('[data-rule]')
+  const back=prompt.querySelector('[data-back]'),confirm=prompt.querySelector('[data-confirm]')
+  const initial=status.textContent,example=depth.oninput
+  controls.push(button)
+  depth.oninput=()=>{example();status.textContent=initial}
+  let pending
+  function dismiss(){
+    pending=null
+    prompt.close()
+    if(live())button.focus({preventScroll:true})
+  }
+  back.onclick=dismiss
+  prompt.oncancel=e=>{e.preventDefault();dismiss()}
+  prompt.onkeydown=e=>{
+    e.stopPropagation()
+    if(e.key!=='Escape'||e.isComposing||e.keyCode===229||e.defaultPrevented)return
+    e.preventDefault()
+    dismiss()
+  }
+  button.onclick=()=>{
+    if(button.disabled||prompt.open||!live())return
+    const limit=depth.valueAsNumber
+    if(!Number.isSafeInteger(limit)||limit<0){status.textContent='请输入非负整数。';return}
+    try{
+      pending={limit,context:organize.capture()}
+      rule.textContent=limit===0?'按 0 级整理，所有文档都进入笔记栏。':
+        '前 '+limit+' 级文档进入目录栏，其余进入笔记栏。'
+      prompt.showModal()
+      back.focus({preventScroll:true})
+    }catch(error){pending=null;status.textContent=error.message}
+  }
+  confirm.onclick=async()=>{
+    if(!prompt.open||!pending||!live())return
+    const {limit,context}=pending
+    pending=null
+    prompt.close()
+    if(limit!==depth.valueAsNumber){status.textContent='层级已变化，请重新确认。';return}
+    for(const el of controls)el.disabled=true
+    try{
+      status.textContent='正在整理所有笔记本…'
+      const count=await organize.apply(limit,context,live)
+      if(live())status.textContent='已按 '+limit+' 级整理全部 '+count+' 个笔记本。'
+    }catch(error){if(live())status.textContent=error.message}
+    finally{
+      if(live()){
+        for(const el of controls)el.disabled=false
+        if(document.activeElement===document.body)button.focus({preventScroll:true})
+      }
+    }
+  }
+}

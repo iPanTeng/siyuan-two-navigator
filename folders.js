@@ -54,10 +54,8 @@ function describeTarget(id,find){
 // The SQL marker index can lag in either direction. Use the tree only for
 // scope and paths, and check both kinds before filtering the confirmation list.
 async function collectCandidates(info,targets,action,signal,readKind){
-  if(!['scan','mark','unmark'].includes(action))throw Error('未知转换操作')
-  const rows=action==='scan'
-    ?[...info.values()].filter(r=>r.book===targets[0].book&&r.kind!=='book'&&r.placement!=='invalid'&&r.count>0)
-    :[...new Set(targets)].filter(r=>r.kind!=='book')
+  if(!['mark','unmark'].includes(action))throw Error('未知转换操作')
+  const rows=[...new Set(targets)].filter(r=>r.kind!=='book')
   const from=action==='unmark'?'folder':'note'
   const items=[]
   for(let i=0;i<rows.length;i+=4){
@@ -73,11 +71,11 @@ async function collectCandidates(info,targets,action,signal,readKind){
   return items
 }
 
-function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
+function createFolderService({request,newId,canWrite,token,getDepth=()=>0,layout,actions,load}){
   function check(origin){
     if(!canWrite(origin))throw Error('当前只读或插件已停用')
   }
-  async function verify(row,origin){
+  async function verifyTarget(row,origin){
     check(origin)
     if(row.placement==='invalid')throw Error('文档标记异常，请刷新后核对')
     const where=await request('/api/filetree/getPathByID',{id:row.id})
@@ -86,16 +84,31 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id:row.id}),row.id)
     if(attrs['custom-hidden']==='true')throw Error('文档已隐藏，请刷新后重选')
     if(row.depthLimit!==undefined&&row.depthLimit!==getDepth())throw Error('目录层级已变化，请刷新后重选')
+    return attrs
+  }
+  async function verify(row,origin){
+    const attrs=await verifyTarget(row,origin)
     if(attrs.title&&attrs.title!==row.title)throw Error('标题已变更，请刷新后重选')
     return attrs
   }
   async function inspect(row){
-    const placement=readPlacement(await verify(row))
+    return placementFor(row,await verify(row))
+  }
+  function placementFor(row,attrs){
+    if(layout){
+      if(!layout.ready(row.book))throw Error('请先打开导航，核实当前笔记本')
+      const kind=layout.kindFor(row.id,row.path)
+      return {kind,placement:layout.kindFor(row.id),depthLimit:0,sourceDepth:row.path.split('/').length-1}
+    }
+    const placement=readPlacement(attrs)
     const sourceDepth=row.path.split('/').length-1,depthLimit=getDepth()
     return {placement,sourceDepth,depthLimit,kind:resolveKind(placement,sourceDepth,depthLimit)}
   }
   async function menuPlacement({notebookId,id,path}){
-    check()
+    const origin=token?.()
+    check(origin)
+    if(layout&&!layout.ready(notebookId))await load(notebookId)
+    check(origin)
     const where=await request('/api/filetree/getPathByID',{id})
     if(!where?.path||where.notebook!==notebookId||path&&path!==where.path||
        !where.path.endsWith('/'+id+'.sy'))throw Error('文档已移动')
@@ -103,6 +116,11 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id}),id)
     check()
     if(attrs['custom-hidden']==='true')throw Error('文档已隐藏')
+    check(origin)
+    if(layout){
+      const kind=layout.kindFor(id,where.path)
+      return {title:attrs.title,path:where.path,placement:layout.kindFor(id),depthLimit:0,kind}
+    }
     const depthLimit=getDepth(),placement=readPlacement(attrs)
     return {title:attrs.title,path:where.path,placement,depthLimit,
       kind:resolveKind(placement,where.path.split('/').length-1,depthLimit)}
@@ -110,40 +128,71 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
   async function currentKind(row){return (await inspect(row)).kind}
   const conversionCandidates=(info,targets,action,signal)=>
     collectCandidates(info,targets,action,signal,inspect)
-  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true,origin=token?.()){
-    const done=[],failed=[],skipped=[]
+  function capture(rows,origin=token?.()){
+    return {rows,origin,base:layout.snapshot()}
+  }
+  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true,origin=token?.(),scope,created){
     const unique=[...new Map(rows.map(r=>[r.id,r])).values()]
-    for(const row of unique){
-      try{
-        if(!['note','folder'].includes(row.kind))throw Error('只能转换文档')
-        if(!alive())throw Error('导航已关闭')
-        const before=await verify(row,origin)
-        if(!alive())throw Error('导航已关闭')
+    const done=[],skipped=[]
+    if(!unique.length)return {done,skipped,failed:[]}
+    try{
+      origin=scope?scope.origin:origin
+      function guard(){
         check(origin)
-        const actual=readPlacement(before)
-        if(before[folderKey]===String(enabled))skipped.push(row)
-        else{
-          if(row.placement!==undefined&&row.placement!==actual)throw Error('标记已变化，请刷新后重选')
-          let writeError
-          try{await request('/api/attr/setBlockAttrs',{id:row.id,attrs:{[folderKey]:String(enabled)}})}
-          catch(error){writeError=error}
-          // The response can be lost after commit. Never repeat a write to find out.
-          if(!alive())throw Error('导航已关闭，请核对标记')
-          const after=await verify(row,origin)
-          if(after[folderKey]!==String(enabled))throw writeError||Error('标记回读与操作不符')
-          done.push(row)
-        }
-      }catch(error){failed.push({row,reason:error.message})}
-      progress(done.length+failed.length+skipped.length,unique.length)
+        if(!alive())throw Error('操作已取消')
+      }
+      guard()
+      const book=unique.every(r=>r.book===unique[0].book)?unique[0].book:undefined
+      const target=enabled?'folder':'note'
+      if(!scope)scope=capture(await load(book,{throwIfAborted:guard}),origin)
+      guard()
+      const index=describeRows(scope.rows)
+      for(const row of unique){
+        guard()
+        if(!['note','folder'].includes(row.kind))throw Error('只能转换文档')
+        const current=index.get(row.id)
+        if(!current||current.book!==row.book||current.path!==row.path||current.title!==row.title)
+          throw Error('文档已变化，请重新选择')
+        const actual=await inspect(row)
+        if(actual.kind!==current.kind||row.kind!==current.kind&&actual.kind!==target)
+          throw Error('分栏已变化，请重新选择')
+      }
+      guard()
+      const change=actions.preview(scope.rows,{book,roots:unique.map(r=>r.id),target,creating:!!created},origin,scope.base)
+      progress(0,change.plan.size)
+      await actions.commit(change,alive,created)
+      guard()
+      for(const row of unique)await verify(row,origin)
+      guard()
+      for(const id of change.plan.keys()){
+        const row=index.get(id)
+        ;(row.kind===target?skipped:done).push(row)
+      }
+      progress(change.plan.size,change.plan.size)
+      return {done,failed:[],skipped,focus:unique[0].id}
+    }catch(error){
+      return {done:[],skipped:[],failed:unique.map(row=>({row,reason:error.message,code:error.code}))}
     }
-    return {done,failed,skipped}
   }
   async function createDocument(parent,title,origin=token?.()){
     check(origin)
     title=title.trim()
     if(!title)throw Error('请输入名称')
+    return createByParent(parent,title,origin)
+  }
+  // SiYuan renders its own localized placeholder for an empty title.
+  async function createUntitled(parent){
+    const origin=token?.()
+    check(origin)
+    return createByParent(parent,'',origin)
+  }
+  async function createByParent(parent,title,origin){
     if(parent.kind!=='book'){
-      const current=await inspect(parent)
+      // The editor can show a new title before getBlockAttrs catches up.
+      // Direct child creation addresses the verified parent by ID.
+      const directChild=parent.kind==='note'&&title===''
+      const attrs=directChild?await verifyTarget(parent,origin):await verify(parent,origin)
+      const current=placementFor(parent,attrs)
       if(current.kind!==parent.kind||parent.placement!==undefined&&current.placement!==parent.placement)
         throw Error('父文档类型已变化，请刷新重选')
     }
@@ -153,8 +202,8 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const row={id,parentId:parent.id,book:parent.book,title,kind:'note',count:0,
       path:parent.path.replace(/(?:\.sy|\/)$/,'')+'/'+id+'.sy',label:parent.label+' / '+title}
     row.sourceDepth=row.path.split('/').length-1
-    row.depthLimit=getDepth()
-    applyPlacement(row,'auto')
+    row.depthLimit=0
+    applyPlacement(row,'note')
     // Same create-by-parent contract as the 3.9 desktop client. No title-based lookup.
     try{
       const created=await request('/api/filetree/createDocByParent',{
@@ -174,33 +223,52 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
   }
   async function createFolder(parent,title){
     const origin=token?.()
+    if(parent.kind==='note')throw Error('请先将父文档显示在目录栏')
     const row=await createDocument(parent,title,origin)
-    const result=await setFolders([row],true,undefined,undefined,origin)
+    // Only this creation has a confirmed, newly allocated ID. Never replay the create request.
+    const created={id:row.id,verify:()=>verify(row,origin)}
+    const result=await setFolders([row],true,undefined,undefined,origin,undefined,created)
     return {id:row.id,row,marked:!result.failed.length,result}
   }
-  return {createDocument,createFolder,setFolders,currentKind,inspect,menuPlacement,conversionCandidates}
+  return {capture,verify,createDocument,createUntitled,createFolder,setFolders,currentKind,inspect,menuPlacement,conversionCandidates}
 }
-// Shared across docks. Capture the requested direction at click time, not
-// after a refresh (when the item may already be in the other pane).
-function instantMarker({service,allow,changed,notify}){
-  let pending=false
+// A manual browsing mark belongs to one document ID, regardless of its pane.
+function instantMarker({service,db,allow,notify}){
+  const group='folder-marks'
+  let pending=false,cached,ids=new Set()
+  function isMarked(id){
+    const current=db.get(group).ids
+    if(cached!==current){
+      cached=current
+      ids=new Set(current)
+    }
+    return ids.has(id)
+  }
   async function markOne(row,alive=()=>true){
     if(!alive()||!['note','folder'].includes(row?.kind))return
     if(pending||!allow()){notify('正在保存、只读或目录待核对，请稍后重试。');return}
     pending=true
-    const enabled=row.kind==='note'
     try{
-      const result=await service.setFolders([row],enabled,undefined,alive)
-      if(!alive())return
-      if(result.failed.length||!(result.done[0]||result.skipped[0])){
-        notify('标记未确认 · '+row.label+' · '+row.id+' · '+(result.failed[0]?.reason||'未收到结果'))
-        changed()
-        return
+      const origin=db.token(),base=db.get(group)
+      function guard(){
+        if(!db.ok(group)||!db.editable(origin)||!allow(origin))throw Error('标记配置或当前工作空间不可用')
       }
-      changed(row.id,enabled?'folder':'note')
-      notify('✅ 已将「'+row.title+'」'+(enabled?'显示在目录栏':'显示在笔记栏'),1500)
+      guard()
+      const next=new Set(base.ids),enabled=!next.has(row.id)
+      if(enabled)next.add(row.id)
+      else next.delete(row.id)
+      await service.verify(row,origin)
+      if(!alive())return
+      guard()
+      const saved=await db.save(group,{ids:[...next].sort()},base)
+      if(!alive())return
+      guard()
+      if(!saved||isMarked(row.id)!==enabled)throw Error('请刷新后核对')
+      notify((enabled?'已标记为文件夹':'已取消文件夹标记')+'「'+row.title+'」',1500)
+    }catch(error){
+      if(alive())notify('标记未确认 · '+row.label+' · '+row.id+' · '+error.message)
     }finally{pending=false}
   }
-  return {markOne,busy:()=>pending}
+  return {markOne,isMarked,busy:()=>pending}
 }
 module.exports={collectCandidates,describeTarget,folderKey,describeRows,createFolderService,instantMarker,reconcileFolderKinds,prepareDisplayRows}

@@ -1,4 +1,8 @@
 const {describeRows}=require('./folders')
+const {planBranch}=require('./placement-plan')
+function rowCreationLabel(kind){
+  return kind==='book'?'新建文件夹':kind==='folder'?'新建子文件夹':'新建子文档'
+}
 // Both the dock and the native tree use the same confirmation and mutation paths.
 function verifiedFolderIds(result){
   return [...result.done,...result.skipped].map(row=>row.id)
@@ -62,10 +66,16 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const finished=verifiedFolderIds(result)
     const summary='已'+(newItem?'新建':'转换')+' '+result.done.length+' 项'+
       (result.skipped.length?'，已符合条件 '+result.skipped.length+' 项':'')
-    refresh(finished[0],enabled?'folder':'note',newItem?[]:finished)
+    refresh(result.focus??finished[0],enabled?'folder':'note',newItem?[]:finished)
     if(!result.failed.length){
       dismiss()
       notify(summary)
+      return
+    }
+    if(!newItem&&!finished.length){
+      dismiss()
+      const {code,reason}=result.failed[0]
+      notify(code==='PARENT_IN_NOTES'?reason:'换栏未确认，'+reason)
       return
     }
     const {body,bar,status,cancel}=panel(newItem?'文档已创建，文件夹标记未确认':'部分标记未确认')
@@ -104,13 +114,13 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
     }finally{busy=false}
   }
-  function commit(items,enabled,status,remember=false){
+  function commit(items,enabled,status,remember=false,scope){
     if(!items.length)return
     return perform(status,async()=>{
       if(status)status.textContent='正在核对标记…'
       const result=await service.setFolders(items,enabled,(i,n)=>{
         if(status)status.textContent='已核对 '+i+' / '+n
-      },()=>!disposed)
+      },()=>!disposed,dialog?dialogOrigin:scope?.origin,scope)
       if(disposed)return
       if(remember&&!result.failed.length)choices.set('skipPlacementConfirm',true)
       finish(result,enabled)
@@ -137,14 +147,13 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     submit.disabled=true
     input.focus()
   }
-  function choose(info,items,enabled,scan){
-    const title=scan?'批量识别文件夹':enabled?'显示在目录栏':'显示在笔记栏'
+  function choose(items,enabled,scope,rows){
+    const title=enabled?'显示在目录栏':'显示在笔记栏'
     const {body,bar,status}=panel(title)
-    if(scan)el('p',body,'只列出有子文档的普通文档。请勾选用作目录的条目。')
     el('p',body,(enabled?'选中的文档将显示在左侧目录栏。':'选中的文档将显示在右侧笔记栏。')+
-      '只改显示位置，正文、原图标和实际层级不变。')
+      (enabled?'未选中的下级保持原位。':'所有下级一起进入笔记栏。')+'真实层级和正文不变。')
     let remember
-    if(!scan&&choices){
+    if(choices){
       const label=el('label',bar,null,'placement-choice')
       remember=el('input',label)
       remember.type='checkbox'
@@ -156,13 +165,19 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const tools=el('div',body,null,'two-nav-tools')
     const count=el('span',tools)
     const list=el('div',body,null,'two-nav-items')
-    const selected=new Set(scan?[]:items)
+    const selected=new Set(items)
     function update(){
-      count.textContent='已选 '+selected.size+' / '+items.length
-      submit.disabled=selected.size===0
-      submit.textContent='确认转换'+(selected.size?'（'+selected.size+'）':'')
+      let total=0
+      status.textContent=''
+      if(selected.size){
+        try{total=planBranch(rows,[...selected].map(r=>r.id),enabled?'folder':'note').size}
+        catch(error){status.textContent=error.message}
+      }
+      count.textContent='已选 '+selected.size+' / '+items.length+'，涉及 '+total+' 项'
+      submit.disabled=total===0
+      submit.textContent='确认转换'+(total?'（'+total+'）':'')
     }
-    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status,remember?.checked===true),'primary')
+    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status,remember?.checked===true,scope),'primary')
     const labels=new Map()
     for(const row of items){
       const label=el('label',list)
@@ -184,14 +199,10 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
         })
       }
     }
-    if(!items.length){
-      el('p',list,'这个笔记本没有待识别的父文档。空文档也可以通过右键单独转换。')
-    }
     update()
-    status.textContent=scan?'扫描范围　'+info.title:'未勾选的条目不变'
   }
   async function run(action,ids,book,snapshot,expected){
-    if(!ready()||dialog)return
+    if(!['mark','unmark','new-folder','new-note'].includes(action)||!ready()||dialog)return
     ids=[...ids]
     const state=moves.status()
     if(state.pending||state.blocked){
@@ -210,8 +221,10 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const loading=dialog
     checking=skip
     try{
-      const rows=await load(book,task.signal)
+      const branch=ids.length===1&&(action==='mark'||action==='unmark')?ids[0]:undefined
+      const rows=await load(book,task.signal,undefined,false,false,branch)
       if(task.signal.aborted||loading!==dialog)return
+      const scope=service.capture?.(rows,origin)
       const info=describeRows(rows)
       const targets=ids.map(id=>info.get(id))
       if(!targets.length||targets.some(row=>!row))throw Error('文档已变动，请刷新后重选')
@@ -236,18 +249,18 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
       if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
       if(action==='new-folder'||action==='new-note'){
+        if(action==='new-folder'&&item.kind==='note')throw Error('请先将父文档显示在目录栏')
         create(item,action==='new-folder')
       }else{
-        const scan=action==='scan'
         if(progress)progress.textContent='正在核对文档标记…'
         // A single dock context-menu target was already verified above.
-        const items=snapshot&&!scan
+        const items=snapshot
           ?targets.filter(r=>r.kind===(action==='mark'?'note':'folder'))
           :await service.conversionCandidates(info,targets,action,task.signal)
         if(disposed||task.signal.aborted||loading!==dialog)return
         if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
-        if(!scan&&!items.length)throw Error('所选文档已在目标栏')
-        if(!scan&&expected){
+        if(!items.length)throw Error('所选文档已在目标栏')
+        if(expected){
           const original=new Map(expected.map(r=>[r.id,r]))
           if(items.some(r=>{
             const prev=original.get(r.id)
@@ -261,23 +274,26 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
             throw Error('所选范围有变化，请重新选择')
           // Transfer the preflight lock to perform synchronously, without any modal.
           checking=false
-          await commit(items,action==='mark',null)
-        }else choose(scan?info.get(item.book):null,items,action!=='unmark',scan)
+          await commit(items,action==='mark',null,false,scope)
+        }else choose(items,action==='mark',scope,rows)
       }
     }catch(error){
       if(!task.signal.aborted&&dialog===loading){dismiss();notify(error.message)}
     }finally{if(controller===task)checking=false}
   }
-  async function direct(parent){
+  async function direct(parent,openCreated){
     if(!ready()||dialog)return
     const state=moves.status()
     if(state.pending||state.blocked)return notify('请先等待排序完成或刷新目录后再新建')
     busy=true
     try{
       moves.invalidate?.()
-      const title=globalThis.window?.siyuan?.languages?.untitled||'未命名'
-      const row=await service.createDocument(parent,title)
-      if(!disposed){refresh(row.id,row.kind);notify('已新建文档')}
+      const row=await service.createUntitled(parent)
+      if(!disposed){
+        refresh(row.id,row.kind)
+        notify('已新建文档')
+        openCreated?.(row.id)
+      }
     }catch(error){
       if(disposed)return
       if(error.unconfirmedId){
@@ -288,27 +304,36 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       refresh()
     }finally{busy=false}
   }
-  function commands(ids,book,knownKind,{parent,expected}={}){
+  function commands(ids,book,knownKind,{parent,expected,pane,directory,openCreated}={}){
     const list=[]
-    const icons={'new-note':'iconAddDoc','new-folder':'iconFolder',mark:'iconFolder',unmark:'iconFile',scan:'iconSearch'}
+    const icons={'new-note':'iconAddDoc','new-folder':'iconFolder',mark:'iconFolder',unmark:'iconFile'}
     let created=false
     const add=(label,key)=>list.push({label,key,icon:icons[key],click:()=>{
-      if(key==='new-note'&&parent&&knownKind!=='book'){
-        if(parent.id!==ids[0]||parent.book!==book||parent.kind!==knownKind||
-          !['folder','note'].includes(parent.kind)||parent.id===book)return
-        if(created)return
+      if(key==='new-note'&&(parent||pane==='right')){
+        const target=parent??directory
+        if(!target||target.id!==ids[0]||target.book!==book||target.kind!==knownKind||
+          (parent?knownKind!=='note':!['book','folder'].includes(knownKind))||
+          (target.id===book)!==(knownKind==='book')||created)return
         created=true
-        return direct(parent)
+        return direct(target,openCreated)
       }
       return run(key,ids,book,parent,expected)
     }})
+    // Blank space and the pane title have no explicit selection to move.
+    if(pane){
+      if(ids.length===1&&pane==='left')add('新建文件夹','new-folder')
+      if(ids.length===1&&pane==='right')add('新建文档','new-note')
+      return list
+    }
     if(ids.length===1){
-      add('新建文件夹','new-folder')
-      add('新建文档','new-note')
+      if(parent)add(rowCreationLabel(knownKind),knownKind==='note'?'new-note':'new-folder')
+      else{
+        add('新建文件夹','new-folder')
+        add('新建文档','new-note')
+      }
     }
     if(!knownKind||knownKind==='note')add('显示在目录栏','mark')
     if(!knownKind||knownKind==='folder')add('显示在笔记栏','unmark')
-    if(ids.length===1)add('批量识别文件夹','scan')
     return list
   }
   function confirmSort(keep){
@@ -403,4 +428,4 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
   }
   return {commands,run,move,undo,moveError,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
 }
-module.exports={shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}
+module.exports={rowCreationLabel,shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}

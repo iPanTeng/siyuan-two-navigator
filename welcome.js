@@ -17,7 +17,6 @@ const icons={
   collapse:'<path d="m5 3 7 6 7-6M5 21l7-6 7 6"/>',
   tree:'<path d="M2 3h8v6H2zm10 8h10v4H12zm0 7h10v4H12zM6 9v11h6m-6-7h6"/>',
   paint:'<path d="M12 22C6 22 2 18 2 12S7 2 13 2s9 5 9 9c0 5-5 3-7 4-3 2 4 7-3 7Z"/><path stroke-width="2.5" d="M7 11v.1M10 7v.1M15 7v.1M18 10v.1"/>',
-  manage:'<path d="M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2ZM12 10v7m-3.5-3.5h7"/>',
   focus:'<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/>',
   reset:'<path d="M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6"/>',
 }
@@ -55,32 +54,31 @@ function depthScene(two,settings=false){
     notes.push(row('wg-active','folder','读书笔记',0,'open'))
   }
   for(const name of ['阅读清单','摘录与批注','读后感'])notes.push(row(two?'':'wg-child','file',name))
-  const bar=settings?`<div class="wg-bottom">${icon('manage')}<span>${icon('gear')}</span>
+  const bar=settings?`<div class="wg-bottom"><span>${icon('gear')}</span>
     <span>长期领域　/　自学　/　读书笔记</span>${icon('focus')}${icon('reset')}</div>`:''
-  const label=settings?'设置齿轮在双栏导航底部，文件夹加号的右边。':
+  const label=settings?'设置齿轮在双栏导航左下角。':
     two?'左侧展开自学并选中读书笔记，右侧列出三篇笔记。':'左侧选中自学，在右侧展开读书笔记查看相同的三篇笔记。'
   return scene(label,tree,two?'读书笔记':'自学',notes,{fold:!two,bar})
 }
 function depthPage(depth){
-  const intro=depth===2?'从笔记本往下数，默认前两级文档在左边，第三级起在右边。':
-    depth===0?'当前为「仅手动指定」。下图对比 2 级和 1 级的显示效果。':
-    `当前设置为 ${depth} 级。下图对比 2 级和 1 级的显示效果。`
+  const intro=depth===2?'首次打开时，默认前两级在左边，其余在右边。之后移动文档不换栏。':
+    '升级时按原设置保留布局。以下对比一次性整理 2 级和 1 级的效果。'
   return `<p>${intro}</p>
     <h3>默认 2 级<span>「读书笔记」在左边</span></h3>${depthScene(true)}
     <h3>${depth===2?'改为':'示例'} 1 级<span>「读书笔记」在右边</span></h3>${depthScene(false)}`
 }
 function settingsPage(){
   return `<h3><i>1</i>点击导航左下角的齿轮</h3>${depthScene(true,true)}
-    <h3><i>2</i>填入想显示的级数，点击「保存」</h3>
+    <h3><i>2</i>设置级数，点「整理」并在弹窗中确认</h3>
     <div class="wg-settings">
-      <div class="wg-demo" role="img" aria-label="Two Navigator 设置。第一项默认目录层级，示例填入 1，右下角保存。">
+      <div class="wg-demo" role="img" aria-label="Two Navigator 设置。第一项自动整理目录层级，示例填入 1，点击整理。">
         <strong>Two Navigator 设置</strong>
-        <div class="wg-field">默认目录层级<span>1<svg viewBox="0 0 10 14"><path d="M2 5l3-3 3 3M2 9l3 3 3-3"/></svg></span></div>
+        <div class="wg-field">自动整理目录层级<span>1<svg viewBox="0 0 10 14"><path d="M2 5l3-3 3 3M2 9l3 3 3-3"/></svg></span></div>
         <div class="wg-omit">···</div>
-        <div class="wg-options"><span>恢复默认</span>取消<span>保存</span></div>
+        <div class="wg-options"><span>整理</span></div>
       </div>
-      <div class="wg-levels"><strong>左侧显示几级？</strong>
-        <div><b>2</b>前两级（默认）</div><div><b>1</b>仅第一级</div><div><b>0</b>仅手动指定</div>
+      <div class="wg-levels"><strong>所有笔记本只整理一次，会覆盖手动分栏</strong>
+        <div><b>2</b>前两级（默认）</div><div><b>1</b>仅第一级</div><div><b>0</b>全部进笔记栏</div>
       </div>
     </div>`
 }
@@ -96,13 +94,13 @@ function switchScene(toNotes){
   return scene(label,tree,'自学',notes,{fold:toNotes,direction:toNotes?'to-right':'to-left'})
 }
 function switchPage(){
-  return `<p>手动选择优先于默认设置。正文、图标和层级不变。</p>
+  return `<p>移到右栏会带上所有下级。移到左栏只转换选中项。若上级还在右栏，请先将父文档移到左栏。</p>
     <h3>在目录栏右键选择 <strong>${icon('file')}显示在笔记栏</strong></h3>${switchScene(true)}
     <h3>在笔记栏右键选择 <strong>${icon('folder')}显示在目录栏</strong></h3>${switchScene(false)}`
 }
 const pages=[
   ['左边选目录，右边看笔记',depthPage],
-  ['调整默认目录层级',settingsPage],
+  ['自动整理目录层级',settingsPage],
   ['右键指定文档显示在哪一栏',switchPage]
 ]
 

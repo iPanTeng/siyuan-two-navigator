@@ -54,6 +54,7 @@ function planHierarchy(index,intent){
     const target=index.byId.get(targetId)
     if(!target||!moveTargetSafe(index,roots,targetId))return false
     const parentId=position==='inside'?targetId:target.parentId
+    if(row.kind==='folder'&&index.byId.get(parentId)?.kind==='note')return false
     if(!parentId||position==='inside'&&index.byId.get(k).parentId===parentId)return false
     let step=steps.find(x=>x.targetId===targetId&&x.position===position)
     if(!step){step={targetId,parentId,position,ids:[]};steps.push(step)}
@@ -102,7 +103,7 @@ function moveSnapshot(index,plan){
   ])
 }
 
-// Used by the isolated demo and as the expected relative order, never as proof of a write.
+// Predict the hierarchy, panes and relative order. Only a host read can prove the write.
 function simulateMove(index,step,mode){
   const {ids,targetId,position,parentId}=step
   const moving=new Set(ids)
@@ -127,7 +128,10 @@ function simulateMove(index,step,mode){
   }
   if(next.length!==index.rows.length)throw Error('移动后的层级不完整')
   const limit=index.byId.get(ids[0])?.depthLimit
-  return limit===undefined?next:projectPlacement(next,limit)
+  if(limit===undefined)return next
+  // Freeze legacy auto rows. Saved folder IDs follow their new ancestor chain.
+  for(const r of next)if(r.kind!=='book'&&r.placement!=='folder')r.placement=r.kind
+  return projectPlacement(next,0,limit===0)
 }
 // Restore contiguous runs against stable, unmoved siblings. Multiple disjoint
 // runs cannot safely be restored by a single "move before" request.
@@ -135,7 +139,7 @@ function planRestore(record,index){
   const deny=reason=>({allowed:false,reason})
   try{
     if(moveSnapshot(index,record)!==record.after)return deny('文档位置或顺序已变化，无法撤销')
-    const moved=new Set(record.roots),steps=[]
+    const moved=new Set(record.roots),deferred=new Set(record.deferredFolders),steps=[]
     for(const [i,parentId] of record.parents.entries()){
       const original=record.orders[i]
       // 3.9.0 name, natural name, manual and creation order have stable keys.
@@ -149,12 +153,16 @@ function planRestore(record,index){
         const ids=original.slice(start,j)
         const targetId=original[j]??original[start-1]??parentId
         const position=j<original.length?'before':start?'after':'inside'
+        // Only undo a recorded temporary projection, never create a new one.
+        if(index.byId.get(parentId)?.kind==='note'&&ids.some(id=>index.byId.get(id)?.kind==='folder'&&!deferred.has(id)))
+          return deny('不能在笔记下恢复目录')
         if(!moveTargetSafe(index,record.roots,targetId))return deny('原位置已不可用，无法撤销')
         steps.push({ids,targetId,parentId,position})
       }
     }
     if(!steps.length||steps.flatMap(s=>s.ids).length!==moved.size)return deny('缺少原位置记录')
     const plan=moveOutline(index,record.roots,record.ids,record.id,steps)
+    if(deferred.size)plan.kind='note'
     plan.parents=record.parents
     plan.restore=record
     return plan

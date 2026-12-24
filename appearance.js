@@ -39,7 +39,7 @@ function hsvToHex(h,s,v){
 }
 // Re-read the specific target, including after a lost response. A retry can
 // finish a failed local save without submitting a confirmed native icon again.
-async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon}){
+async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon,layout}){
   const book=row.kind==='book'
   if(draft.background&&draft.backgroundOpacity!==undefined&&draft.backgroundOpacity!==opacityOf(draft))throw Error('背景透明度无效')
   const local=draft.color!==original.color||washColor(draft)!==washColor(original)
@@ -66,7 +66,7 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     const attrs=await request('/api/attr/getBlockAttrs',{id:row.id})
     if(!attrs||typeof attrs!=='object'||Array.isArray(attrs)||attrs.id!==undefined&&attrs.id!==row.id||
       attrs.title&&attrs.title!==row.title||
-      !matchesPlacement(row,attrs))throw Error('文档已变化')
+      attrs['custom-hidden']==='true'||(layout?layout.kindFor(row.id,row.path)!==row.kind:!matchesPlacement(row,attrs)))throw Error('文档已变化')
     return attrs.icon||''
   }
   const icon=await current()
@@ -477,7 +477,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       let iconSaved=false
       const allowed=()=>!disposed&&popup===box&&canWrite(origin)
       try{
-        await saveAppearance({row:target,scope,original,draft:{...draft},request,allowed,
+        await saveAppearance({row:target,layout:plugin.placements,scope,original,draft:{...draft},request,allowed,
           confirmedIcon:value=>{target.icon=value;iconSaved=true},
           saveLocal(data){
             const patch=colorPatch(original,data)

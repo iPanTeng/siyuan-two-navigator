@@ -1,4 +1,4 @@
-const {placementOf,resolveKind}=require('./document-tree')
+const {placementOf}=require('./document-tree')
 const {moveSnapshot,planRestore,simulateMove,planHierarchy}=require('./hierarchy')
 const {moveIndex}=require('./moves')
 function createMoveHistory(now=Date.now,makeIndex=moveIndex,simulate=simulateMove){
@@ -20,7 +20,7 @@ function createMoveHistory(now=Date.now,makeIndex=moveIndex,simulate=simulateMov
         hints.set(id,{book:to.book,path:to.path,old})
       }
     }
-    return hints
+    return {hints,expected:after}
   }
   function current(){
     for(const [id,hint] of recent)if(hint.old.every(x=>x.expires<=now()))recent.delete(id)
@@ -65,19 +65,17 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     const fromPaths=step.ids.map(id=>index.location(index.byId.get(id)).path)
     return request('/api/filetree/moveDocs',{toNotebook:dest.book,toPath:dest.path,fromPaths})
   }
-  function verify(before,after,plan,step,hasRemaining){
+  function verify(before,after,plan,step,hasRemaining,expected){
     const a=makeIndex(before.rows),b=makeIndex(after.rows)
     const moving=new Set(step.ids),dest=step.parentId
     // Correct neighbours alone cannot prove that the native reset succeeded.
     if(step.removeSorts&&after.modes[dest]!==6)return false
     if(step.keepSort&&!same(scopeKey(before,plan)[1],scopeKey(after,plan)[1]))return false
-    // Compare persisted intent, then check the resulting projection against
-    // the verified parent chain. A true move can change the effective pane.
     function sameEntry(x,y){
-      if(!x||!y||x.title!==y.title||placementOf(x)!==placementOf(y)||x.depthLimit!==y.depthLimit)return false
-      if(y.depthLimit===undefined)return x.kind===y.kind
-      const depth=b.location(y).path.split('/').length-1
-      return y.sourceDepth===depth&&resolveKind(y.placement,depth,y.depthLimit)===y.kind
+      // The saved placement must stay fixed. The visible pane must match the
+      // prediction made before writing, including every unselected descendant.
+      if(!x||!y||x.title!==y.title||expected.byId.get(x.id)?.kind!==y.kind||placementOf(x)!==placementOf(y))return false
+      return y.sourceDepth===undefined||y.sourceDepth===b.location(y).path.split('/').length-1
     }
     const changedParents=new Set([dest,...step.ids.map(id=>a.byId.get(id).parentId)])
     const unaffected=xs=>xs.filter(id=>!moving.has(id))
@@ -120,7 +118,6 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     }
     const got=order(b,dest)
     if(step.position!=='inside'){
-      const expected=makeIndex(helpers.simulateMove(a,step,after.modes[dest]))
       if(!same(got,order(expected,dest)))return false
     }else if(after.modes[dest]===6&&!same(got.filter(k=>moving.has(k)),step.ids))return false
     return true
@@ -217,7 +214,7 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
           throw Error('排序预检已改变，请重新操作')
         if(resolved)step.removeSorts=false
         guard()
-        const hints=history.stage(index,step)
+        const {hints,expected}=history.stage(index,step)
         guard()
         diagnosticHints=hints
         step.ids.forEach(id=>sent.add(id))
@@ -232,7 +229,7 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
           if(ms)await new Promise(r=>setTimeout(r,ms))
           try{
             const next=await readMoveScope(plan,observe,hints)
-            if(verify(current,next,plan,step,i+1<steps.length)){observed=next;break}
+            if(verify(current,next,plan,step,i+1<steps.length,expected)){observed=next;break}
           }catch(error){indexLag=error.code==='NAV_INDEX_LAG'}
         }
         if(!observed)throw Error('未能完整确认移动结果')
@@ -250,6 +247,10 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
       if(plan.restore&&!same(plan.restore.orders,orders))throw Error('文档已移动，但未能核实原位置')
       const record=plan.restore?null:{
         id:plan.id,roots:plan.roots,ids:plan.ids,parents:plan.parents,
+        deferredFolders:plan.roots.filter(id=>{
+          const row=start.byId.get(id)
+          return row.kind==='note'&&row.placement==='folder'
+        }),
         orders:plan.parents.map(id=>order(start,id)),after:helpers.moveSnapshot(updated,plan),
         modes:plan.parents.map(k=>state.modes[k]),fromLabel:plan.fromLabel
       }

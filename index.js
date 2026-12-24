@@ -269,7 +269,7 @@ function createClient(plugin,version,notify){
    clearTimeout(timer);timer=setTimeout(flush,50)
  }
  rpc?.bind('j1Changed',schedule)
- return {read,readAll,save,editable:session.editable,token:session.token,get:g=>cache.get(g)||{},ok:g=>cache.has(g)&&!faults.has(g),schedule,listeners,
+ return {read,readAll,save,valid:session.valid,editable:session.editable,token:session.token,get:g=>cache.get(g)||{},ok:g=>cache.has(g)&&!faults.has(g),schedule,listeners,
    close(){closed=true;clearTimeout(timer);rpc?.unbind('j1Changed',schedule);disconnect();session.close();listeners.clear()}}
 }
 module.exports={createClient}
@@ -426,7 +426,6 @@ const icons={
   collapse:'<path d="m5 3 7 6 7-6M5 21l7-6 7 6"/>',
   tree:'<path d="M2 3h8v6H2zm10 8h10v4H12zm0 7h10v4H12zM6 9v11h6m-6-7h6"/>',
   paint:'<path d="M12 22C6 22 2 18 2 12S7 2 13 2s9 5 9 9c0 5-5 3-7 4-3 2 4 7-3 7Z"/><path stroke-width="2.5" d="M7 11v.1M10 7v.1M15 7v.1M18 10v.1"/>',
-  manage:'<path d="M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2ZM12 10v7m-3.5-3.5h7"/>',
   focus:'<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/>',
   reset:'<path d="M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6"/>',
 }
@@ -464,32 +463,31 @@ function depthScene(two,settings=false){
     notes.push(row('wg-active','folder','读书笔记',0,'open'))
   }
   for(const name of ['阅读清单','摘录与批注','读后感'])notes.push(row(two?'':'wg-child','file',name))
-  const bar=settings?`<div class="wg-bottom">${icon('manage')}<span>${icon('gear')}</span>
+  const bar=settings?`<div class="wg-bottom"><span>${icon('gear')}</span>
     <span>长期领域　/　自学　/　读书笔记</span>${icon('focus')}${icon('reset')}</div>`:''
-  const label=settings?'设置齿轮在双栏导航底部，文件夹加号的右边。':
+  const label=settings?'设置齿轮在双栏导航左下角。':
     two?'左侧展开自学并选中读书笔记，右侧列出三篇笔记。':'左侧选中自学，在右侧展开读书笔记查看相同的三篇笔记。'
   return scene(label,tree,two?'读书笔记':'自学',notes,{fold:!two,bar})
 }
 function depthPage(depth){
-  const intro=depth===2?'从笔记本往下数，默认前两级文档在左边，第三级起在右边。':
-    depth===0?'当前为「仅手动指定」。下图对比 2 级和 1 级的显示效果。':
-    `当前设置为 ${depth} 级。下图对比 2 级和 1 级的显示效果。`
+  const intro=depth===2?'首次打开时，默认前两级在左边，其余在右边。之后移动文档不换栏。':
+    '升级时按原设置保留布局。以下对比一次性整理 2 级和 1 级的效果。'
   return `<p>${intro}</p>
     <h3>默认 2 级<span>「读书笔记」在左边</span></h3>${depthScene(true)}
     <h3>${depth===2?'改为':'示例'} 1 级<span>「读书笔记」在右边</span></h3>${depthScene(false)}`
 }
 function settingsPage(){
   return `<h3><i>1</i>点击导航左下角的齿轮</h3>${depthScene(true,true)}
-    <h3><i>2</i>填入想显示的级数，点击「保存」</h3>
+    <h3><i>2</i>设置级数，点「整理」并在弹窗中确认</h3>
     <div class="wg-settings">
-      <div class="wg-demo" role="img" aria-label="Two Navigator 设置。第一项默认目录层级，示例填入 1，右下角保存。">
+      <div class="wg-demo" role="img" aria-label="Two Navigator 设置。第一项自动整理目录层级，示例填入 1，点击整理。">
         <strong>Two Navigator 设置</strong>
-        <div class="wg-field">默认目录层级<span>1<svg viewBox="0 0 10 14"><path d="M2 5l3-3 3 3M2 9l3 3 3-3"/></svg></span></div>
+        <div class="wg-field">自动整理目录层级<span>1<svg viewBox="0 0 10 14"><path d="M2 5l3-3 3 3M2 9l3 3 3-3"/></svg></span></div>
         <div class="wg-omit">···</div>
-        <div class="wg-options"><span>恢复默认</span>取消<span>保存</span></div>
+        <div class="wg-options"><span>整理</span></div>
       </div>
-      <div class="wg-levels"><strong>左侧显示几级？</strong>
-        <div><b>2</b>前两级（默认）</div><div><b>1</b>仅第一级</div><div><b>0</b>仅手动指定</div>
+      <div class="wg-levels"><strong>所有笔记本只整理一次，会覆盖手动分栏</strong>
+        <div><b>2</b>前两级（默认）</div><div><b>1</b>仅第一级</div><div><b>0</b>全部进笔记栏</div>
       </div>
     </div>`
 }
@@ -505,13 +503,13 @@ function switchScene(toNotes){
   return scene(label,tree,'自学',notes,{fold:toNotes,direction:toNotes?'to-right':'to-left'})
 }
 function switchPage(){
-  return `<p>手动选择优先于默认设置。正文、图标和层级不变。</p>
+  return `<p>移到右栏会带上所有下级。移到左栏只转换选中项。若上级还在右栏，请先将父文档移到左栏。</p>
     <h3>在目录栏右键选择 <strong>${icon('file')}显示在笔记栏</strong></h3>${switchScene(true)}
     <h3>在笔记栏右键选择 <strong>${icon('folder')}显示在目录栏</strong></h3>${switchScene(false)}`
 }
 const pages=[
   ['左边选目录，右边看笔记',depthPage],
-  ['调整默认目录层级',settingsPage],
+  ['自动整理目录层级',settingsPage],
   ['右键指定文档显示在哪一栏',switchPage]
 ]
 
@@ -863,7 +861,7 @@ function applyPlacement(row,placement){
   row.kind=placement==='invalid'?'note':resolveKind(placement,row.sourceDepth,row.depthLimit)
 }
 // Mutate only newly built snapshots. A hidden/collapsed ancestor still counts.
-function projectPlacement(rows,limit){
+function projectPlacement(rows,limit,requireFolderChain=false){
   const byId=new Map(rows.map(row=>[row.id,row])),depths=new Map()
   if(byId.size!==rows.length)throw Error('文档 ID 重复')
   for(const row of rows){
@@ -883,6 +881,8 @@ function projectPlacement(rows,limit){
       doc.depthLimit=limit
       depths.set(doc.id,depth)
       applyPlacement(doc,placementOf(doc))
+      // Keep the saved ID membership even when a note ancestor hides it.
+      if(requireFolderChain&&doc.kind==='folder'&&byId.get(doc.parentId).kind==='note')doc.kind='note'
     }
   }
   return rows
@@ -966,6 +966,7 @@ function planHierarchy(index,intent){
     const target=index.byId.get(targetId)
     if(!target||!moveTargetSafe(index,roots,targetId))return false
     const parentId=position==='inside'?targetId:target.parentId
+    if(row.kind==='folder'&&index.byId.get(parentId)?.kind==='note')return false
     if(!parentId||position==='inside'&&index.byId.get(k).parentId===parentId)return false
     let step=steps.find(x=>x.targetId===targetId&&x.position===position)
     if(!step){step={targetId,parentId,position,ids:[]};steps.push(step)}
@@ -1014,7 +1015,7 @@ function moveSnapshot(index,plan){
   ])
 }
 
-// Used by the isolated demo and as the expected relative order, never as proof of a write.
+// Predict the hierarchy, panes and relative order. Only a host read can prove the write.
 function simulateMove(index,step,mode){
   const {ids,targetId,position,parentId}=step
   const moving=new Set(ids)
@@ -1039,7 +1040,10 @@ function simulateMove(index,step,mode){
   }
   if(next.length!==index.rows.length)throw Error('移动后的层级不完整')
   const limit=index.byId.get(ids[0])?.depthLimit
-  return limit===undefined?next:projectPlacement(next,limit)
+  if(limit===undefined)return next
+  // Freeze legacy auto rows. Saved folder IDs follow their new ancestor chain.
+  for(const r of next)if(r.kind!=='book'&&r.placement!=='folder')r.placement=r.kind
+  return projectPlacement(next,0,limit===0)
 }
 // Restore contiguous runs against stable, unmoved siblings. Multiple disjoint
 // runs cannot safely be restored by a single "move before" request.
@@ -1047,7 +1051,7 @@ function planRestore(record,index){
   const deny=reason=>({allowed:false,reason})
   try{
     if(moveSnapshot(index,record)!==record.after)return deny('文档位置或顺序已变化，无法撤销')
-    const moved=new Set(record.roots),steps=[]
+    const moved=new Set(record.roots),deferred=new Set(record.deferredFolders),steps=[]
     for(const [i,parentId] of record.parents.entries()){
       const original=record.orders[i]
       // 3.9.0 name, natural name, manual and creation order have stable keys.
@@ -1061,12 +1065,16 @@ function planRestore(record,index){
         const ids=original.slice(start,j)
         const targetId=original[j]??original[start-1]??parentId
         const position=j<original.length?'before':start?'after':'inside'
+        // Only undo a recorded temporary projection, never create a new one.
+        if(index.byId.get(parentId)?.kind==='note'&&ids.some(id=>index.byId.get(id)?.kind==='folder'&&!deferred.has(id)))
+          return deny('不能在笔记下恢复目录')
         if(!moveTargetSafe(index,record.roots,targetId))return deny('原位置已不可用，无法撤销')
         steps.push({ids,targetId,parentId,position})
       }
     }
     if(!steps.length||steps.flatMap(s=>s.ids).length!==moved.size)return deny('缺少原位置记录')
     const plan=moveOutline(index,record.roots,record.ids,record.id,steps)
+    if(deferred.size)plan.kind='note'
     plan.parents=record.parents
     plan.restore=record
     return plan
@@ -1406,6 +1414,439 @@ module.exports={manualSort,moveIndex,createSortHint,planChange,createMoveService
 
 return module.exports
 })()
+// placement-plan.js
+modules["placement-plan.js"]=(()=>{
+const module={exports:{}}
+const {moveIndex}=modules["moves.js"]
+
+// Validate a whole notebook or a complete selected branch with its ancestors.
+// Filtered, flattened or expanded UI rows are never valid input.
+function treeDepths(rows,index){
+  const depths=new Map()
+  for(const row of rows){
+    if(row.kind==='book'){
+      if(row.parentId!=null)throw Error('笔记本层级异常')
+      depths.set(row.id,0)
+    }
+    if(row.hasSubDocs===true&&!index.children(row.id).length)throw Error('子项不完整，请刷新后重选')
+  }
+  for(let row of rows){
+    const path=[]
+    while(!depths.has(row.id)){
+      if(path.length>=rows.length)throw Error('父子关系异常')
+      path.push(row)
+      row=index.byId.get(row.parentId)
+      if(!row)throw Error('缺少父文档，请刷新后重选')
+    }
+    let depth=depths.get(row.id)
+    while(path.length)depths.set(path.pop().id,++depth)
+  }
+  return depths
+}
+// Map iteration visits appended children once, including overlapping selections.
+function includeDescendants(index,plan,target){
+  for(const id of plan.keys()){
+    for(const child of index.children(id)){
+      if(!plan.has(child.id))plan.set(child.id,target??child.kind)
+    }
+  }
+  return plan
+}
+function planBranch(rows,rootIds,target,index=moveIndex(rows)){
+  if(!['note','folder'].includes(target)||!rootIds.length)throw Error('请选择换栏目标')
+  treeDepths(rows,index)
+  const result=new Map(),selected=new Set(rootIds)
+  for(const id of selected){
+    const row=index.byId.get(id)
+    if(!row||row.kind==='book')throw Error('目标已变化，请刷新后重选')
+    result.set(id,target)
+    if(target==='folder'){
+      // A batch may explicitly select both parent and child. Never add ancestors.
+      const parent=index.byId.get(row.parentId)
+      if(parent.kind==='note'&&!selected.has(parent.id)){
+        const error=Error('换栏失败，请先把上级文档「'+parent.title+'」显示在目录栏')
+        error.code='PARENT_IN_NOTES'
+        throw error
+      }
+    }
+  }
+  return target==='note'?includeDescendants(index,result,'note'):result
+}
+function planDepth(rows,limit,index=moveIndex(rows)){
+  if(!Number.isSafeInteger(limit)||limit<0)throw Error('请输入非负整数层级')
+  const depths=treeDepths(rows,index),result=new Map()
+  if(!rows.length)throw Error('当前没有笔记本')
+  for(const row of rows){
+    if(row.kind!=='book')result.set(row.id,depths.get(row.id)<=limit?'folder':'note')
+  }
+  return result
+}
+module.exports={planBranch,planDepth,includeDescendants}
+
+return module.exports
+})()
+// placement-store.js
+modules["placement-store.js"]=(()=>{
+const module={exports:{}}
+const {readPlacement,verifyFolderAttrs,projectPlacement}=modules["document-tree.js"]
+const {planDepth,planBranch,includeDescendants}=modules["placement-plan.js"]
+const {moveIndex}=modules["moves.js"]
+const group='placements'
+const stale='文档或分栏已变化，请刷新后重新选择'
+const valid=id=>typeof id==='string'&&/^\d{14}-[a-z0-9]{7}$/.test(id)
+
+// The native tree has the authoritative order. Its visible rows may omit
+// hidden documents, so check the affected scope against the path index too.
+async function verifyScope(request,rows,plan,guard,wholeBooks=[],recursive=false,created,{branch,proof}={}){
+  const whole=new Set(wholeBooks),books=new Set(whole),expected=new Map()
+  if(proof){
+    for(const item of proof){
+      if(!plan.has(item.id))continue
+      books.add(item.book)
+      expected.set(item.id,item)
+    }
+    if(expected.size!==plan.size)throw Error(stale)
+  }else{
+    const index=moveIndex(rows)
+    for(const id of plan.keys()){
+      const loc=index.location(index.byId.get(id))
+      books.add(loc.book)
+      expected.set(id,loc)
+    }
+  }
+  // Include hidden descendants even when the native tree shows a leaf.
+  // Constrain the SQL scan only for an explicitly scoped, validated document.
+  const filter=recursive&&valid(branch)&&plan.has(branch)&&!wholeBooks.length
+    ?" AND (id='"+branch+"' OR instr(path,'/"+branch+"/')>0)":''
+  for(const book of books){
+    if(!valid(book))throw Error('笔记本 ID 异常')
+    let cursor=''
+    for(;;){
+      guard()
+      const stmt="SELECT id,path FROM blocks WHERE type='d' AND box='"+book+"'"+filter+" AND id > '"+cursor+"' ORDER BY id LIMIT 512"
+      const docs=await request('/api/query/sql',{stmt})
+      if(docs==null)break
+      if(!Array.isArray(docs))throw Error('未能核对目录索引')
+      if(!docs.length)break
+      for(const {id,path} of docs){
+        if(!valid(id)||id<=cursor||typeof path!=='string')throw Error('目录索引异常')
+        cursor=id
+        if(id===book)continue
+        const loc=expected.get(id)
+        if(loc){
+          if(loc.book!==book||loc.path!==path)throw Error(stale)
+          expected.delete(id)
+        }else if(whole.has(book)||recursive&&path.slice(1,-3).split('/').some(part=>plan.has(part))){
+          throw Error('目录包含未显示的文档或索引尚未更新，请核对后重试')
+        }
+      }
+    }
+  }
+  guard()
+  // A committed new document can appear in the live tree before its SQL row.
+  // Only a missing entry qualifies. A conflicting path or a failed read still stops the operation.
+  if(created&&!recursive&&!wholeBooks.length&&plan.size===1&&plan.get(created.id)==='folder'&&expected.has(created.id)){
+    await created.verify()
+    guard()
+    return
+  }
+  if(expected.size)throw Error('索引未同步，请刷新后重试')
+}
+
+function createPlacementStore(db,request,notify=()=>{}){
+  let cached,folders,initializing,reported=false
+  function snapshot(){
+    if(!db.ok(group))throw Error('未能核实分栏配置，已保护原数据')
+    return db.get(group)
+  }
+  function ready(book){return snapshot().layout?.books.includes(book)===true}
+  function ids(){
+    const layout=snapshot().layout
+    if(layout!==cached||!folders){
+      cached=layout
+      folders=new Set(layout?.folders)
+    }
+    return folders
+  }
+  function kindFor(id,path){
+    const set=ids()
+    return set.has(id)&&(!path||path.slice(1,-3).split('/').every(k=>set.has(k)))?'folder':'note'
+  }
+  function project(rows,provisional){
+    const set=provisional??ids()
+    for(const r of rows){
+      if(r.kind==='book'){
+        if(!provisional&&!ready(r.id))throw Error('尚未完成笔记本分栏，请刷新')
+        continue
+      }
+      r.placement=set.has(r.id)?'folder':'note'
+    }
+    projectPlacement(rows,0,true)
+    if(!reported&&rows.some(r=>r.placement==='folder'&&r.kind==='note')){
+      reported=true
+      notify('部分目录的父文档在笔记栏，已按原层级暂显在笔记栏，未修改保存的名单。')
+    }
+    return rows
+  }
+  async function savePlan(plan,base,origin,books=[]){
+    if(!db.editable(origin))throw Error('只读或会话已变化')
+    if(JSON.stringify(snapshot().layout)!==JSON.stringify(base.layout))throw Error(stale)
+    const out=new Set(base.layout?.folders),initialized=new Set(base.layout?.books)
+    for(const book of books)initialized.add(book)
+    for(const [id,kind] of plan){
+      if(kind==='folder')out.add(id)
+      else if(kind==='note')out.delete(id)
+      else throw Error('分栏目标异常')
+    }
+    const layout={books:[...initialized].sort(),folders:[...out].sort()}
+    if(JSON.stringify(base.layout)===JSON.stringify(layout))return
+    const ok=await db.save(group,{layout},base)
+    if(!ok||!db.editable(origin)||JSON.stringify(snapshot().layout)!==JSON.stringify(layout))
+      throw Error('保存结果待核对，请刷新后重选')
+  }
+  async function initialize(rows,signal,origin,previewOnly,browse=false){
+    const base=snapshot(),books=rows.filter(r=>r.kind==='book'&&!ready(r.id)).map(r=>r.id)
+    if(!books.length)return
+    // A live read-only session can still browse previously initialized books.
+    // Never reuse a partial tree for confirmation, recovery or a stale session.
+    if(browse&&!previewOnly&&(!db.editable(origin)||!db.ok('settings'))&&db.valid(origin)){
+      signal?.throwIfAborted()
+      const pending=new Set(books)
+      const names=rows.filter(r=>r.kind==='book'&&pending.has(r.id)).map(r=>'「'+r.title+'」')
+      const reason=db.ok('settings')?'当前只读':'未核实原目录层级'
+      const message=reason+'，以下笔记本暂未初始化，请核对后刷新。'+names.join('、')
+      if(!rows.some(r=>r.kind==='book'&&!pending.has(r.id)))throw Error(message)
+      notify(message)
+      return pending
+    }
+    if(!db.ok('settings'))throw Error('未核实原目录层级，暂不初始化')
+    const limit=db.get('settings').depth??2
+    const guard=()=>{
+      signal?.throwIfAborted()
+      if(!db.editable(origin)||!db.ok('settings')||(db.get('settings').depth??2)!==limit)
+        throw Error('只读、设置或会话已变化，未完成分栏初始化')
+    }
+    guard()
+    const groups=new Map(books.map(id=>[id,[]]))
+    let current
+    for(const r of rows){
+      if(r.kind==='book')current=groups.get(r.id)
+      if(current)current.push({...r})
+    }
+    // Only browsing can omit a whole unavailable notebook. Never accept a
+    // partial notebook in an import, confirmation, move or recovery proof.
+    const initial=[],verified=[],unavailable=new Map()
+    for(const [book,items] of groups){
+      try{
+        // The native batch endpoint returns attributes keyed by document ID.
+        // A missing response is not evidence that a document was unmarked.
+        const accept=(row,value)=>{
+          const attrs=verifyFolderAttrs(value,row.id)
+          // SiYuan can return a successful empty map for an unavailable tree.
+          if(attrs.id!==row.id)throw Error('未能读取属性，无法核实原分栏')
+          if(attrs['custom-hidden']==='true'||attrs.title&&attrs.title!==row.title)throw Error(stale)
+          row.placement=readPlacement(attrs)
+        }
+        for(let i=1;i<items.length;i+=64){
+          guard()
+          const batch=items.slice(i,i+64)
+          let missing=batch
+          if(batch.length>1){
+            const result=await request('/api/attr/batchGetBlockAttrs',{ids:batch.map(r=>r.id)})
+            guard()
+            if(!result||typeof result!=='object'||Array.isArray(result))throw Error('未能核实原目录属性')
+            missing=[]
+            for(const row of batch){
+              const value=result[row.id]
+              const empty=value&&value.id===undefined&&typeof value==='object'&&!Array.isArray(value)&&!Object.keys(value).length
+              if(!Object.hasOwn(result,row.id)||empty)missing.push(row)
+              else accept(row,value)
+            }
+          }
+          for(let j=0;j<missing.length;j+=6){
+            guard()
+            await Promise.all(missing.slice(j,j+6).map(async row=>
+              accept(row,await request('/api/attr/getBlockAttrs',{id:row.id}))))
+          }
+        }
+        const documents=new Map(items.slice(1).map(r=>[r.id,true]))
+        await verifyScope(request,items,documents,guard,[book])
+        verified.push(book)
+        for(const row of items)initial.push(row)
+      }catch(error){
+        guard()
+        if(!browse||previewOnly)throw error
+        unavailable.set(book,'「'+items[0].title+'」'+error.message)
+      }
+    }
+    if(unavailable.size&&!rows.some(r=>r.kind==='book'&&!unavailable.has(r.id)))
+      throw Error([...unavailable.values()][0])
+    const plan=new Map(),set=new Set(ids()),parents=new Set(verified)
+    let conflict=false
+    for(const row of projectPlacement(initial,limit)){
+      if(row.kind==='book')continue
+      // Preserve the old attributes as-is. Don't activate a skipped level
+      // during import, or it would resurface on an unrelated parent change.
+      const wanted=row.kind==='folder'||set.has(row.id)
+      if(wanted&&parents.has(row.parentId)){
+        parents.add(row.id)
+        set.add(row.id)
+        plan.set(row.id,'folder')
+      }else{
+        if(wanted)conflict=true
+        plan.set(row.id,set.has(row.id)?'folder':'note')
+      }
+    }
+    guard()
+    if(previewOnly)return set
+    if(verified.length)await savePlan(plan,base,origin,verified)
+    if(unavailable.size)notify('以下笔记本暂不可用，未初始化，请核对后刷新。'+[...unavailable.values()].join('、'))
+    if(conflict)notify('旧目录中有上级在笔记栏的子项，已按原层级显示在笔记栏，原文档标记保留。')
+    return unavailable
+  }
+  async function prepare(rows,signal,origin,previewOnly=false,browse=false){
+    if(initializing)await initializing
+    signal?.throwIfAborted()
+    if(rows.some(r=>r.kind==='book'&&!ready(r.id))){
+      if(previewOnly)return project(rows,await initialize(rows,signal,origin,true))
+      const pending=initializing=initialize(rows,signal,origin,false,browse)
+      let unavailable
+      try{unavailable=await pending}finally{if(initializing===pending)initializing=null}
+      if(unavailable?.size){
+        let omit=false
+        rows=rows.filter(r=>{
+          if(r.kind==='book')omit=unavailable.has(r.id)
+          return !omit
+        })
+      }
+    }
+    signal?.throwIfAborted()
+    return project(rows)
+  }
+  return {snapshot,ready,kindFor,project,prepare,savePlan,token:db.token}
+}
+
+// Closed notebooks have no live tree or SQL index. List only native document
+// names and child directories, without opening notebooks or reading content.
+async function closedRows(request,book,store,guard){
+  const rows=[{id:book.id,title:book.name,kind:'book',closed:true}]
+  const queue=[{path:'/data/'+book.id,parentId:book.id}]
+  for(let i=0;i<queue.length;i++){
+    guard()
+    const {path,parentId}=queue[i]
+    const files=await request('/api/file/readDir',{path})
+    guard()
+    if(!Array.isArray(files))throw Error('无法读取已关闭的笔记本')
+    const docs=new Set(),dirs=new Set()
+    for(const entry of files){
+      const name=entry?.name
+      if(typeof name!=='string')throw Error('目录信息异常')
+      const doc=name.endsWith('.sy'),id=doc?name.slice(0,-3):name
+      if(!doc&&!valid(id))continue
+      const found=doc?docs:dirs
+      if(!valid(id)||entry.isSymlink||typeof entry.isDir!=='boolean'||entry.isDir===doc||found.has(id))throw Error('无法核对已关闭笔记本的文档层级')
+      found.add(id)
+    }
+    // Exclude only the notebook's own page, after validating the directory entries.
+    if(i===0)docs.delete(book.id)
+    for(const id of dirs)if(!docs.has(id))throw Error('缺少父文档，请核对笔记本后再整理')
+    for(const id of [...docs].sort()){
+      rows.push({id,parentId,title:id,kind:store.kindFor(id),closed:true})
+      if(dirs.has(id))queue.push({path:path+'/'+id,parentId:id})
+    }
+  }
+  return rows
+}
+
+// Only explicit organization reads the whole workspace. Ordinary navigation
+// and manual switches keep their existing scope.
+async function allRows(store,load,request,guard){
+  guard()
+  const {notebooks}=await request('/api/notebook/lsNotebooks',{})
+  guard()
+  if(!Array.isArray(notebooks)||notebooks.some(b=>!valid(b?.id))||
+     new Set(notebooks.map(b=>b.id)).size!==notebooks.length)throw Error('笔记本列表异常')
+  if(!notebooks.length)throw Error('当前没有笔记本')
+  const rows=[...await load(undefined,{throwIfAborted:guard},undefined,true)]
+  guard()
+  const open=new Set(rows.filter(r=>r.kind==='book').map(r=>r.id))
+  const expected=notebooks.filter(b=>!b.closed)
+  if(open.size!==expected.length||expected.some(b=>!open.has(b.id)))throw Error(stale)
+  for(const book of notebooks.filter(b=>b.closed)){
+    try{
+      for(const row of await closedRows(request,book,store,guard))rows.push(row)
+    }catch(error){throw Error('无法核对「'+book.name+'」。'+error.message)}
+  }
+  return rows
+}
+
+// Bind confirmation to the exact IDs, paths, titles and source panes.
+// Do not require unrelated rows or the viewport to stay unchanged.
+function proposal(rows,options,base,origin){
+  const {limit,roots,target}=options,index=moveIndex(rows)
+  const plan=roots?planBranch(rows,roots,target,index):planDepth(rows,limit,index)
+  const books=roots?[]:rows.filter(r=>r.kind==='book').map(r=>[r.id,!!r.closed])
+  // Keep user-facing counts limited to the selection. Reassert the actual
+  // pane of every unselected descendant so dormant folder IDs cannot revive.
+  const scope=roots&&target==='folder'&&!options.creating?includeDescendants(index,new Map(plan)):plan
+  const proof=[]
+  for(const [key,kind] of scope){
+    const row=index.byId.get(key),loc=index.location(row)
+    proof.push({id:key,book:loc.book,path:loc.path,label:loc.label,from:row.kind,to:kind})
+  }
+  return {books,options,plan,scope,base,origin,proof}
+}
+function placementActions(store,load,request,canWrite){
+  function preview(rows,options,origin=store.token(),base=store.snapshot()){
+    return proposal(rows,options,base,origin)
+  }
+  async function commit(input,alive,created){
+    const {origin,options,base,scope:plan}=input
+    const branch=!created&&options.roots?.length===1?options.roots[0]:undefined
+    function guard(){
+      if(!alive()||!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
+    }
+    const check=async after=>{
+      guard()
+      const rows=options.roots?await load(options.book,{throwIfAborted:guard},undefined,true,false,branch):
+        await allRows(store,load,request,guard)
+      guard()
+      const current=proposal(rows,options,base,origin)
+      if(JSON.stringify(input.books)!==JSON.stringify(current.books)||current.proof.length!==input.proof.length)
+        throw Error(stale)
+      for(let i=0;i<input.proof.length;i++){
+        const prior=input.proof[i],now=current.proof[i]
+        if(now.id!==prior.id||now.book!==prior.book||now.path!==prior.path||now.to!==prior.to||
+           now.from!==(after?prior.to:prior.from)||(!after&&now.label!==prior.label))throw Error(stale)
+      }
+      const openBooks=input.books.filter(([,closed])=>!closed).map(([id])=>id)
+      const visible=input.books.some(([,closed])=>closed)?
+        new Map(rows.filter(r=>!r.closed&&plan.has(r.id)).map(r=>[r.id,plan.get(r.id)])):plan
+      await verifyScope(request,rows,visible,guard,openBooks,!!options.roots&&!created,created,{branch,proof:current.proof})
+      guard()
+    }
+    await check(false)
+    await store.savePlan(plan,base,origin,input.books.map(([id])=>id))
+    try{await check(true)}catch(error){throw Error('已提交，结果待核对。'+error.message)}
+    return input
+  }
+  async function arrange(limit,base,origin,alive){
+    if(!Number.isSafeInteger(limit)||limit<0)throw Error('请输入非负整数层级')
+    function guard(){
+      if(!alive()||!canWrite(origin))throw Error('会话或权限已变化，请重新整理')
+    }
+    const rows=await allRows(store,load,request,guard)
+    guard()
+    const input=proposal(rows,{limit},base,origin)
+    await commit(input,alive)
+    return input.books.length
+  }
+  return {preview,commit,arrange}
+}
+module.exports={createPlacementStore,placementActions,proposal,verifyScope}
+
+return module.exports
+})()
 // host.js
 modules["host.js"]=(()=>{
 const module={exports:{}}
@@ -1417,7 +1858,13 @@ function matchesOldPath(hints,id,indexed,live,now){
   return !!live&&hint?.book===live.book&&hint.path===live.path&&
     hint.old.some(x=>x.path===indexed.path&&x.book===indexed.book&&x.expires>now)
 }
-function createHost(request,openById,history,getDepth=()=>0,onBooks){
+function createHost(request,openById,history,getDepth=()=>0,onBooks,layout){
+  function matches(row,attrs){
+    if(!layout)return matchesPlacement(row,attrs)
+    verifyFolderAttrs(attrs,row.id)
+    return layout.kindFor(row.id,row.path)===row.kind&&
+      (row.placement===undefined||layout.kindFor(row.id)===row.placement)
+  }
   const check=signal=>signal?.throwIfAborted()
   const validId=id=>typeof id==='string'&&/^[a-z0-9-]+$/.test(id)
   async function placementIndex(signal,scope){
@@ -1447,20 +1894,45 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     }
   }
 
-  async function children(notebook,parentID,signal,modes){
+  // A manual switch needs the real ancestor chain and the entire selected
+  // subtree. Pin each ancestor lookup to the native ordering revision.
+  async function branchSteps(notebook,id,signal){
+    const location=await request('/api/filetree/locateDocTreeItem',{notebook,id})
+    check(signal)
+    const steps=location?.steps
+    if(location?.box!==notebook||location.id!==id||!Array.isArray(steps)||steps.at(-1)?.id!==id)
+      throw Error('文档位置已变化，请刷新后重选')
+    const chain=new Map()
+    let parent='',path='/'
+    for(const step of steps){
+      if(!validId(step?.id)||step.parentID!==parent||step.path!==path||typeof step.revision!=='string'||!step.revision||
+         !Number.isSafeInteger(step.index)||!Number.isSafeInteger(step.total)||step.index<0||
+         step.index>=step.total||chain.has(step.id)||step.id===notebook||step.id===parent)
+        throw Error('无法核实文档父链，请刷新后重选')
+      chain.set(parent,step)
+      parent=step.id
+      path=(path==='/'?'':path.slice(0,-3))+'/'+parent+'.sy'
+    }
+    return chain
+  }
+
+  async function children(notebook,parentID,signal,modes,step){
     const files=[]
     let revision,total,sortMode
     do{
       check(signal)
-      const query={notebook,parentID,offset:files.length,limit:128}
-      if(revision)query.revision=revision
+      const query={notebook,parentID,offset:step?.index??files.length,limit:step?1:1024}
+      if(step||revision)query.revision=step?.revision??revision
       const page=await request('/api/filetree/listDocTreeRange',query)
       check(signal)
       if(!page || page.stale || page.box!==notebook || page.parentID!==parentID ||
-         page.offset!==files.length || !Number.isSafeInteger(page.total) || page.total<0 ||
+         page.offset!==query.offset || !Number.isSafeInteger(page.total) || page.total<0 ||
          (total!==undefined && (page.total!==total || page.revision!==revision || page.effectiveSortMode!==sortMode))){
         throw new Error('读取时目录发生变动，请刷新')
       }
+      if(step&&(page.path!==step.path||page.revision!==step.revision||page.total!==step.total||
+         page.files?.length!==1||page.files[0]?.id!==step.id))
+        throw Error('文档位置已变化，请刷新后重选')
       total=page.total
       sortMode=page.effectiveSortMode
       revision=page.revision
@@ -1474,25 +1946,29 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
           throw new Error('无法识别思源文档树字段')
         files.push({id:file.id,title:file.name||'未命名',icon:file.icon||'',nested:file.subFileCount>0,sortMode})
       }
-    }while(files.length<total)
+    }while(!step&&files.length<total)
     if(modes)modes[parentID||notebook]=sortMode
     return files
   }
 
-  async function readTree(bookId,signal,modes){
+  async function readTree(bookId,signal,modes,previewOnly=false,browse=false,branchId){
+    const origin=layout?.token()
     check(signal)
     const {notebooks}=await request('/api/notebook/lsNotebooks',{})
     check(signal)
     onBooks?.(notebooks)
     const books=notebooks.filter(b=>!b.closed&&(!bookId||b.id===bookId))
     if(!books.length)return []
-    const marked=await placementIndex(signal)
+    // Never initialize a notebook or render the dock from a partial read.
+    const chain=branchId&&bookId&&!browse&&layout?.ready(bookId)
+      ?await branchSteps(bookId,branchId,signal):null
+    const marked=layout?new Map():await placementIndex(signal)
     const groups=new Map(), seen=new Set(books.map(b=>b.id))
     const queue=books.map(b=>({notebook:b.id,parentID:''}))
     // Bound concurrency. Emit in native sibling order, independent of network timing.
     for(let i=0;i<queue.length;){
       const batch=queue.slice(i,i+4)
-      const lists=await Promise.all(batch.map(job=>children(job.notebook,job.parentID,signal,modes)))
+      const lists=await Promise.all(batch.map(job=>children(job.notebook,job.parentID,signal,modes,chain?.get(job.parentID))))
       batch.forEach(({notebook,parentID},j)=>{
         groups.set(parentID||notebook,lists[j])
         for(const file of lists[j]){
@@ -1513,6 +1989,11 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       }
     }
     for(const b of books)append(b.id,null,b.name,'book',undefined,b.icon||'')
+    if(chain){
+      if(!seen.has(branchId))throw Error('未能核实所选分支，请刷新后重选')
+      return layout.project(rows)
+    }
+    if(layout)return layout.prepare(rows,signal,origin,previewOnly,browse)
     // Verify only malformed index entries in the open scope. No bulk repair.
     const invalid=rows.filter(r=>r.placement==='invalid')
     for(let i=0;i<invalid.length;i+=4){
@@ -1532,7 +2013,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
   async function structureChanged(rows,signal){
     const books=new Set(rows.filter(r=>r.kind==='book').map(r=>r.id))
     const byId=new Map(rows.map(r=>[r.id,r]))
-    const marked=await placementIndex(signal)
+    const marked=layout?new Map():await placementIndex(signal)
     let cursor='',count=books.size
     for(;;){
       check(signal)
@@ -1548,7 +2029,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         const row=byId.get(doc.id)
         const parent=doc.path.split('/').at(-2)||doc.box
         if(!row||row.parentId!==parent||row.title!==(doc.content||'未命名')||
-           (marked.get(doc.id)??'auto')!==placementOf(row)||row.depthLimit!==getDepth())return true
+           (layout?layout.kindFor(doc.id,doc.path)!==row.kind:(marked.get(doc.id)??'auto')!==placementOf(row)||row.depthLimit!==getDepth()))return true
       }
     }
   }
@@ -1587,7 +2068,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         if(typeof info?.title!=='string'||info['custom-hidden']==='true'||(info.id&&info.id!==ids[j]))
           throw Error('上级目录已变化或隐藏，请刷新后重选')
         rows.push({id:ids[j],parentId:rows.at(-1).id,title:info.title||'未命名',
-          placement:readPlacement(verifyFolderAttrs(info,ids[j])),order:rows.length})
+          placement:layout?layout.kindFor(ids[j]):readPlacement(verifyFolderAttrs(info,ids[j])),order:rows.length})
       })
     }
     const seen=new Set([book,...ancestors])
@@ -1617,7 +2098,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       const marked=await placementIndex(signal,new Set(chunk.map(r=>r.id)))
       for(const row of chunk)row.placement=marked.get(row.id)??'auto'
     }
-    for(let i=start;i<rows.length;){
+    for(let i=start;!layout&&i<rows.length;){
       const batch=[]
       for(;i<rows.length&&batch.length<4;i+=128)batch.push(mark(rows.slice(i,i+128)))
       await Promise.all(batch)
@@ -1626,7 +2107,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     // The visible tree alone cannot prove that all sibling IDs are present.
     if(after)await checkIndexedScope(plan,guard)
     guard()
-    return projectPlacement(rows,getDepth())
+    return layout?layout.project(rows):projectPlacement(rows,getDepth())
   }
   // The visible document tree can omit hidden children. Cross-check the
   // affected sibling group, using IDs and paths from this notebook's index.
@@ -1686,7 +2167,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       guard()
       await Promise.all(plan.interval.slice(i,i+6).map(async ([id,kind,placement])=>{
         const attrs=await request('/api/attr/getBlockAttrs',{id})
-        if(!attrs||attrs['custom-hidden']==='true'||!matchesPlacement({id,kind,placement},attrs))
+        if(!attrs||attrs['custom-hidden']==='true'||!matches({id,kind,placement,path:'/'+[...sortAncestors(plan),id].join('/')+'.sy'},attrs))
           throw Error('同级文档标记已变化，请刷新后重选')
       }))
     }
@@ -1699,7 +2180,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       if(where?.notebook!==plan.book||where.path!==row.path||!attrs||
         attrs['custom-hidden']==='true'||(attrs.id!==undefined&&attrs.id!==row.id)||
         (attrs.title&&attrs.title!==row.title)||
-        !matchesPlacement(row,attrs)){
+        !matches(row,attrs)){
         throw Error('文档的位置、标题或标记已变化，请刷新后重选')
       }
     }))
@@ -1818,7 +2299,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         if(where?.notebook!==loc.book||where.path!==loc.path||!attrs||Array.isArray(attrs)||attrs['custom-hidden']==='true'||
           (lagged.has(id)&&(attrs.id!==id||attrs.title!==row.title))||
           (attrs.id&&attrs.id!==id)||(attrs.title&&attrs.title!==row.title)||
-          !matchesPlacement(row,attrs))throw Error('文档位置、名称或标记已改变')
+          !matches({...row,path:loc.path},attrs))throw Error('文档位置、名称或标记已改变')
         if(attrs.id===id&&attrs.title===row.title&&!Object.hasOwn(attrs,'custom-sy-subdoc-sort-mode'))
           inherits.add(id)
       }))
@@ -1836,17 +2317,17 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     guard()
     return {rows,modes,inherits}
   }
-  return {readChildren:children,readTree,readPins,readSortScope,readMoveScope,structureChanged,checkTargets,async openDocument(id){await openById(id)}}
+  return {readChildren:children,readTree,readPins,readSortScope,readMoveScope,structureChanged,checkTargets,async openDocument(id,action){await openById(id,action)}}
 }
 
 // Paragraph index notifications do not contain sibling order. After an
 // uncertain write only the real document tree can lift the write block.
 async function readNavigation(host,lastRows,force,blocked,signal){
   if(!force&&!blocked&&lastRows&&!await host.structureChanged(lastRows,signal))return lastRows
-  try{return await host.readTree(undefined,signal)}
+  try{return await host.readTree(undefined,signal,undefined,false,!blocked)}
   catch(error){
     if(signal.aborted||!error.message.includes('变动'))throw error
-    return host.readTree(undefined,signal)
+    return host.readTree(undefined,signal,undefined,false,!blocked)
   }
 }
 
@@ -1897,9 +2378,9 @@ function latestReads(update,onError){
 function serialOpener(openDocument,onError){
   let next,opening,busy=false,stopped=false
   return {
-    async open(id,afterOpen){
+    async open(id,afterOpen,action){
       if(stopped)return
-      next={id,afterOpen}
+      next={id,afterOpen,action}
       if(busy)return
       busy=true
       try{
@@ -1908,7 +2389,7 @@ function serialOpener(openDocument,onError){
           opening=request.id
           next=null
           try{
-            await openDocument(opening)
+            await openDocument(opening,request.action)
             if(!stopped&&!next)request.afterOpen?.()
           }
           catch(error){if(!stopped&&!next)onError(error)}
@@ -2397,10 +2878,8 @@ function describeTarget(id,find){
 // The SQL marker index can lag in either direction. Use the tree only for
 // scope and paths, and check both kinds before filtering the confirmation list.
 async function collectCandidates(info,targets,action,signal,readKind){
-  if(!['scan','mark','unmark'].includes(action))throw Error('未知转换操作')
-  const rows=action==='scan'
-    ?[...info.values()].filter(r=>r.book===targets[0].book&&r.kind!=='book'&&r.placement!=='invalid'&&r.count>0)
-    :[...new Set(targets)].filter(r=>r.kind!=='book')
+  if(!['mark','unmark'].includes(action))throw Error('未知转换操作')
+  const rows=[...new Set(targets)].filter(r=>r.kind!=='book')
   const from=action==='unmark'?'folder':'note'
   const items=[]
   for(let i=0;i<rows.length;i+=4){
@@ -2416,11 +2895,11 @@ async function collectCandidates(info,targets,action,signal,readKind){
   return items
 }
 
-function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
+function createFolderService({request,newId,canWrite,token,getDepth=()=>0,layout,actions,load}){
   function check(origin){
     if(!canWrite(origin))throw Error('当前只读或插件已停用')
   }
-  async function verify(row,origin){
+  async function verifyTarget(row,origin){
     check(origin)
     if(row.placement==='invalid')throw Error('文档标记异常，请刷新后核对')
     const where=await request('/api/filetree/getPathByID',{id:row.id})
@@ -2429,16 +2908,31 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id:row.id}),row.id)
     if(attrs['custom-hidden']==='true')throw Error('文档已隐藏，请刷新后重选')
     if(row.depthLimit!==undefined&&row.depthLimit!==getDepth())throw Error('目录层级已变化，请刷新后重选')
+    return attrs
+  }
+  async function verify(row,origin){
+    const attrs=await verifyTarget(row,origin)
     if(attrs.title&&attrs.title!==row.title)throw Error('标题已变更，请刷新后重选')
     return attrs
   }
   async function inspect(row){
-    const placement=readPlacement(await verify(row))
+    return placementFor(row,await verify(row))
+  }
+  function placementFor(row,attrs){
+    if(layout){
+      if(!layout.ready(row.book))throw Error('请先打开导航，核实当前笔记本')
+      const kind=layout.kindFor(row.id,row.path)
+      return {kind,placement:layout.kindFor(row.id),depthLimit:0,sourceDepth:row.path.split('/').length-1}
+    }
+    const placement=readPlacement(attrs)
     const sourceDepth=row.path.split('/').length-1,depthLimit=getDepth()
     return {placement,sourceDepth,depthLimit,kind:resolveKind(placement,sourceDepth,depthLimit)}
   }
   async function menuPlacement({notebookId,id,path}){
-    check()
+    const origin=token?.()
+    check(origin)
+    if(layout&&!layout.ready(notebookId))await load(notebookId)
+    check(origin)
     const where=await request('/api/filetree/getPathByID',{id})
     if(!where?.path||where.notebook!==notebookId||path&&path!==where.path||
        !where.path.endsWith('/'+id+'.sy'))throw Error('文档已移动')
@@ -2446,6 +2940,11 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const attrs=verifyFolderAttrs(await request('/api/attr/getBlockAttrs',{id}),id)
     check()
     if(attrs['custom-hidden']==='true')throw Error('文档已隐藏')
+    check(origin)
+    if(layout){
+      const kind=layout.kindFor(id,where.path)
+      return {title:attrs.title,path:where.path,placement:layout.kindFor(id),depthLimit:0,kind}
+    }
     const depthLimit=getDepth(),placement=readPlacement(attrs)
     return {title:attrs.title,path:where.path,placement,depthLimit,
       kind:resolveKind(placement,where.path.split('/').length-1,depthLimit)}
@@ -2453,40 +2952,71 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
   async function currentKind(row){return (await inspect(row)).kind}
   const conversionCandidates=(info,targets,action,signal)=>
     collectCandidates(info,targets,action,signal,inspect)
-  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true,origin=token?.()){
-    const done=[],failed=[],skipped=[]
+  function capture(rows,origin=token?.()){
+    return {rows,origin,base:layout.snapshot()}
+  }
+  async function setFolders(rows,enabled,progress=()=>{},alive=()=>true,origin=token?.(),scope,created){
     const unique=[...new Map(rows.map(r=>[r.id,r])).values()]
-    for(const row of unique){
-      try{
-        if(!['note','folder'].includes(row.kind))throw Error('只能转换文档')
-        if(!alive())throw Error('导航已关闭')
-        const before=await verify(row,origin)
-        if(!alive())throw Error('导航已关闭')
+    const done=[],skipped=[]
+    if(!unique.length)return {done,skipped,failed:[]}
+    try{
+      origin=scope?scope.origin:origin
+      function guard(){
         check(origin)
-        const actual=readPlacement(before)
-        if(before[folderKey]===String(enabled))skipped.push(row)
-        else{
-          if(row.placement!==undefined&&row.placement!==actual)throw Error('标记已变化，请刷新后重选')
-          let writeError
-          try{await request('/api/attr/setBlockAttrs',{id:row.id,attrs:{[folderKey]:String(enabled)}})}
-          catch(error){writeError=error}
-          // The response can be lost after commit. Never repeat a write to find out.
-          if(!alive())throw Error('导航已关闭，请核对标记')
-          const after=await verify(row,origin)
-          if(after[folderKey]!==String(enabled))throw writeError||Error('标记回读与操作不符')
-          done.push(row)
-        }
-      }catch(error){failed.push({row,reason:error.message})}
-      progress(done.length+failed.length+skipped.length,unique.length)
+        if(!alive())throw Error('操作已取消')
+      }
+      guard()
+      const book=unique.every(r=>r.book===unique[0].book)?unique[0].book:undefined
+      const target=enabled?'folder':'note'
+      if(!scope)scope=capture(await load(book,{throwIfAborted:guard}),origin)
+      guard()
+      const index=describeRows(scope.rows)
+      for(const row of unique){
+        guard()
+        if(!['note','folder'].includes(row.kind))throw Error('只能转换文档')
+        const current=index.get(row.id)
+        if(!current||current.book!==row.book||current.path!==row.path||current.title!==row.title)
+          throw Error('文档已变化，请重新选择')
+        const actual=await inspect(row)
+        if(actual.kind!==current.kind||row.kind!==current.kind&&actual.kind!==target)
+          throw Error('分栏已变化，请重新选择')
+      }
+      guard()
+      const change=actions.preview(scope.rows,{book,roots:unique.map(r=>r.id),target,creating:!!created},origin,scope.base)
+      progress(0,change.plan.size)
+      await actions.commit(change,alive,created)
+      guard()
+      for(const row of unique)await verify(row,origin)
+      guard()
+      for(const id of change.plan.keys()){
+        const row=index.get(id)
+        ;(row.kind===target?skipped:done).push(row)
+      }
+      progress(change.plan.size,change.plan.size)
+      return {done,failed:[],skipped,focus:unique[0].id}
+    }catch(error){
+      return {done:[],skipped:[],failed:unique.map(row=>({row,reason:error.message,code:error.code}))}
     }
-    return {done,failed,skipped}
   }
   async function createDocument(parent,title,origin=token?.()){
     check(origin)
     title=title.trim()
     if(!title)throw Error('请输入名称')
+    return createByParent(parent,title,origin)
+  }
+  // SiYuan renders its own localized placeholder for an empty title.
+  async function createUntitled(parent){
+    const origin=token?.()
+    check(origin)
+    return createByParent(parent,'',origin)
+  }
+  async function createByParent(parent,title,origin){
     if(parent.kind!=='book'){
-      const current=await inspect(parent)
+      // The editor can show a new title before getBlockAttrs catches up.
+      // Direct child creation addresses the verified parent by ID.
+      const directChild=parent.kind==='note'&&title===''
+      const attrs=directChild?await verifyTarget(parent,origin):await verify(parent,origin)
+      const current=placementFor(parent,attrs)
       if(current.kind!==parent.kind||parent.placement!==undefined&&current.placement!==parent.placement)
         throw Error('父文档类型已变化，请刷新重选')
     }
@@ -2496,8 +3026,8 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
     const row={id,parentId:parent.id,book:parent.book,title,kind:'note',count:0,
       path:parent.path.replace(/(?:\.sy|\/)$/,'')+'/'+id+'.sy',label:parent.label+' / '+title}
     row.sourceDepth=row.path.split('/').length-1
-    row.depthLimit=getDepth()
-    applyPlacement(row,'auto')
+    row.depthLimit=0
+    applyPlacement(row,'note')
     // Same create-by-parent contract as the 3.9 desktop client. No title-based lookup.
     try{
       const created=await request('/api/filetree/createDocByParent',{
@@ -2517,34 +3047,53 @@ function createFolderService({request,newId,canWrite,token,getDepth=()=>0}){
   }
   async function createFolder(parent,title){
     const origin=token?.()
+    if(parent.kind==='note')throw Error('请先将父文档显示在目录栏')
     const row=await createDocument(parent,title,origin)
-    const result=await setFolders([row],true,undefined,undefined,origin)
+    // Only this creation has a confirmed, newly allocated ID. Never replay the create request.
+    const created={id:row.id,verify:()=>verify(row,origin)}
+    const result=await setFolders([row],true,undefined,undefined,origin,undefined,created)
     return {id:row.id,row,marked:!result.failed.length,result}
   }
-  return {createDocument,createFolder,setFolders,currentKind,inspect,menuPlacement,conversionCandidates}
+  return {capture,verify,createDocument,createUntitled,createFolder,setFolders,currentKind,inspect,menuPlacement,conversionCandidates}
 }
-// Shared across docks. Capture the requested direction at click time, not
-// after a refresh (when the item may already be in the other pane).
-function instantMarker({service,allow,changed,notify}){
-  let pending=false
+// A manual browsing mark belongs to one document ID, regardless of its pane.
+function instantMarker({service,db,allow,notify}){
+  const group='folder-marks'
+  let pending=false,cached,ids=new Set()
+  function isMarked(id){
+    const current=db.get(group).ids
+    if(cached!==current){
+      cached=current
+      ids=new Set(current)
+    }
+    return ids.has(id)
+  }
   async function markOne(row,alive=()=>true){
     if(!alive()||!['note','folder'].includes(row?.kind))return
     if(pending||!allow()){notify('正在保存、只读或目录待核对，请稍后重试。');return}
     pending=true
-    const enabled=row.kind==='note'
     try{
-      const result=await service.setFolders([row],enabled,undefined,alive)
-      if(!alive())return
-      if(result.failed.length||!(result.done[0]||result.skipped[0])){
-        notify('标记未确认 · '+row.label+' · '+row.id+' · '+(result.failed[0]?.reason||'未收到结果'))
-        changed()
-        return
+      const origin=db.token(),base=db.get(group)
+      function guard(){
+        if(!db.ok(group)||!db.editable(origin)||!allow(origin))throw Error('标记配置或当前工作空间不可用')
       }
-      changed(row.id,enabled?'folder':'note')
-      notify('✅ 已将「'+row.title+'」'+(enabled?'显示在目录栏':'显示在笔记栏'),1500)
+      guard()
+      const next=new Set(base.ids),enabled=!next.has(row.id)
+      if(enabled)next.add(row.id)
+      else next.delete(row.id)
+      await service.verify(row,origin)
+      if(!alive())return
+      guard()
+      const saved=await db.save(group,{ids:[...next].sort()},base)
+      if(!alive())return
+      guard()
+      if(!saved||isMarked(row.id)!==enabled)throw Error('请刷新后核对')
+      notify((enabled?'已标记为文件夹':'已取消文件夹标记')+'「'+row.title+'」',1500)
+    }catch(error){
+      if(alive())notify('标记未确认 · '+row.label+' · '+row.id+' · '+error.message)
     }finally{pending=false}
   }
-  return {markOne,busy:()=>pending}
+  return {markOne,isMarked,busy:()=>pending}
 }
 module.exports={collectCandidates,describeTarget,folderKey,describeRows,createFolderService,instantMarker,reconcileFolderKinds,prepareDisplayRows}
 
@@ -2554,6 +3103,10 @@ return module.exports
 modules["folder-ui.js"]=(()=>{
 const module={exports:{}}
 const {describeRows}=modules["folders.js"]
+const {planBranch}=modules["placement-plan.js"]
+function rowCreationLabel(kind){
+  return kind==='book'?'新建文件夹':kind==='folder'?'新建子文件夹':'新建子文档'
+}
 // Both the dock and the native tree use the same confirmation and mutation paths.
 function verifiedFolderIds(result){
   return [...result.done,...result.skipped].map(row=>row.id)
@@ -2617,10 +3170,16 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const finished=verifiedFolderIds(result)
     const summary='已'+(newItem?'新建':'转换')+' '+result.done.length+' 项'+
       (result.skipped.length?'，已符合条件 '+result.skipped.length+' 项':'')
-    refresh(finished[0],enabled?'folder':'note',newItem?[]:finished)
+    refresh(result.focus??finished[0],enabled?'folder':'note',newItem?[]:finished)
     if(!result.failed.length){
       dismiss()
       notify(summary)
+      return
+    }
+    if(!newItem&&!finished.length){
+      dismiss()
+      const {code,reason}=result.failed[0]
+      notify(code==='PARENT_IN_NOTES'?reason:'换栏未确认，'+reason)
       return
     }
     const {body,bar,status,cancel}=panel(newItem?'文档已创建，文件夹标记未确认':'部分标记未确认')
@@ -2659,13 +3218,13 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
     }finally{busy=false}
   }
-  function commit(items,enabled,status,remember=false){
+  function commit(items,enabled,status,remember=false,scope){
     if(!items.length)return
     return perform(status,async()=>{
       if(status)status.textContent='正在核对标记…'
       const result=await service.setFolders(items,enabled,(i,n)=>{
         if(status)status.textContent='已核对 '+i+' / '+n
-      },()=>!disposed)
+      },()=>!disposed,dialog?dialogOrigin:scope?.origin,scope)
       if(disposed)return
       if(remember&&!result.failed.length)choices.set('skipPlacementConfirm',true)
       finish(result,enabled)
@@ -2692,14 +3251,13 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     submit.disabled=true
     input.focus()
   }
-  function choose(info,items,enabled,scan){
-    const title=scan?'批量识别文件夹':enabled?'显示在目录栏':'显示在笔记栏'
+  function choose(items,enabled,scope,rows){
+    const title=enabled?'显示在目录栏':'显示在笔记栏'
     const {body,bar,status}=panel(title)
-    if(scan)el('p',body,'只列出有子文档的普通文档。请勾选用作目录的条目。')
     el('p',body,(enabled?'选中的文档将显示在左侧目录栏。':'选中的文档将显示在右侧笔记栏。')+
-      '只改显示位置，正文、原图标和实际层级不变。')
+      (enabled?'未选中的下级保持原位。':'所有下级一起进入笔记栏。')+'真实层级和正文不变。')
     let remember
-    if(!scan&&choices){
+    if(choices){
       const label=el('label',bar,null,'placement-choice')
       remember=el('input',label)
       remember.type='checkbox'
@@ -2711,13 +3269,19 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const tools=el('div',body,null,'two-nav-tools')
     const count=el('span',tools)
     const list=el('div',body,null,'two-nav-items')
-    const selected=new Set(scan?[]:items)
+    const selected=new Set(items)
     function update(){
-      count.textContent='已选 '+selected.size+' / '+items.length
-      submit.disabled=selected.size===0
-      submit.textContent='确认转换'+(selected.size?'（'+selected.size+'）':'')
+      let total=0
+      status.textContent=''
+      if(selected.size){
+        try{total=planBranch(rows,[...selected].map(r=>r.id),enabled?'folder':'note').size}
+        catch(error){status.textContent=error.message}
+      }
+      count.textContent='已选 '+selected.size+' / '+items.length+'，涉及 '+total+' 项'
+      submit.disabled=total===0
+      submit.textContent='确认转换'+(total?'（'+total+'）':'')
     }
-    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status,remember?.checked===true),'primary')
+    const submit=button(bar,'确认转换',()=>commit([...selected],enabled,status,remember?.checked===true,scope),'primary')
     const labels=new Map()
     for(const row of items){
       const label=el('label',list)
@@ -2739,14 +3303,10 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
         })
       }
     }
-    if(!items.length){
-      el('p',list,'这个笔记本没有待识别的父文档。空文档也可以通过右键单独转换。')
-    }
     update()
-    status.textContent=scan?'扫描范围　'+info.title:'未勾选的条目不变'
   }
   async function run(action,ids,book,snapshot,expected){
-    if(!ready()||dialog)return
+    if(!['mark','unmark','new-folder','new-note'].includes(action)||!ready()||dialog)return
     ids=[...ids]
     const state=moves.status()
     if(state.pending||state.blocked){
@@ -2765,8 +3325,10 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     const loading=dialog
     checking=skip
     try{
-      const rows=await load(book,task.signal)
+      const branch=ids.length===1&&(action==='mark'||action==='unmark')?ids[0]:undefined
+      const rows=await load(book,task.signal,undefined,false,false,branch)
       if(task.signal.aborted||loading!==dialog)return
+      const scope=service.capture?.(rows,origin)
       const info=describeRows(rows)
       const targets=ids.map(id=>info.get(id))
       if(!targets.length||targets.some(row=>!row))throw Error('文档已变动，请刷新后重选')
@@ -2791,18 +3353,18 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
       if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
       if(action==='new-folder'||action==='new-note'){
+        if(action==='new-folder'&&item.kind==='note')throw Error('请先将父文档显示在目录栏')
         create(item,action==='new-folder')
       }else{
-        const scan=action==='scan'
         if(progress)progress.textContent='正在核对文档标记…'
         // A single dock context-menu target was already verified above.
-        const items=snapshot&&!scan
+        const items=snapshot
           ?targets.filter(r=>r.kind===(action==='mark'?'note':'folder'))
           :await service.conversionCandidates(info,targets,action,task.signal)
         if(disposed||task.signal.aborted||loading!==dialog)return
         if(!canWrite(origin))throw Error('会话或权限已变化，请重新选择')
-        if(!scan&&!items.length)throw Error('所选文档已在目标栏')
-        if(!scan&&expected){
+        if(!items.length)throw Error('所选文档已在目标栏')
+        if(expected){
           const original=new Map(expected.map(r=>[r.id,r]))
           if(items.some(r=>{
             const prev=original.get(r.id)
@@ -2816,23 +3378,26 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
             throw Error('所选范围有变化，请重新选择')
           // Transfer the preflight lock to perform synchronously, without any modal.
           checking=false
-          await commit(items,action==='mark',null)
-        }else choose(scan?info.get(item.book):null,items,action!=='unmark',scan)
+          await commit(items,action==='mark',null,false,scope)
+        }else choose(items,action==='mark',scope,rows)
       }
     }catch(error){
       if(!task.signal.aborted&&dialog===loading){dismiss();notify(error.message)}
     }finally{if(controller===task)checking=false}
   }
-  async function direct(parent){
+  async function direct(parent,openCreated){
     if(!ready()||dialog)return
     const state=moves.status()
     if(state.pending||state.blocked)return notify('请先等待排序完成或刷新目录后再新建')
     busy=true
     try{
       moves.invalidate?.()
-      const title=globalThis.window?.siyuan?.languages?.untitled||'未命名'
-      const row=await service.createDocument(parent,title)
-      if(!disposed){refresh(row.id,row.kind);notify('已新建文档')}
+      const row=await service.createUntitled(parent)
+      if(!disposed){
+        refresh(row.id,row.kind)
+        notify('已新建文档')
+        openCreated?.(row.id)
+      }
     }catch(error){
       if(disposed)return
       if(error.unconfirmedId){
@@ -2843,27 +3408,36 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       refresh()
     }finally{busy=false}
   }
-  function commands(ids,book,knownKind,{parent,expected}={}){
+  function commands(ids,book,knownKind,{parent,expected,pane,directory,openCreated}={}){
     const list=[]
-    const icons={'new-note':'iconAddDoc','new-folder':'iconFolder',mark:'iconFolder',unmark:'iconFile',scan:'iconSearch'}
+    const icons={'new-note':'iconAddDoc','new-folder':'iconFolder',mark:'iconFolder',unmark:'iconFile'}
     let created=false
     const add=(label,key)=>list.push({label,key,icon:icons[key],click:()=>{
-      if(key==='new-note'&&parent&&knownKind!=='book'){
-        if(parent.id!==ids[0]||parent.book!==book||parent.kind!==knownKind||
-          !['folder','note'].includes(parent.kind)||parent.id===book)return
-        if(created)return
+      if(key==='new-note'&&(parent||pane==='right')){
+        const target=parent??directory
+        if(!target||target.id!==ids[0]||target.book!==book||target.kind!==knownKind||
+          (parent?knownKind!=='note':!['book','folder'].includes(knownKind))||
+          (target.id===book)!==(knownKind==='book')||created)return
         created=true
-        return direct(parent)
+        return direct(target,openCreated)
       }
       return run(key,ids,book,parent,expected)
     }})
+    // Blank space and the pane title have no explicit selection to move.
+    if(pane){
+      if(ids.length===1&&pane==='left')add('新建文件夹','new-folder')
+      if(ids.length===1&&pane==='right')add('新建文档','new-note')
+      return list
+    }
     if(ids.length===1){
-      add('新建文件夹','new-folder')
-      add('新建文档','new-note')
+      if(parent)add(rowCreationLabel(knownKind),knownKind==='note'?'new-note':'new-folder')
+      else{
+        add('新建文件夹','new-folder')
+        add('新建文档','new-note')
+      }
     }
     if(!knownKind||knownKind==='note')add('显示在目录栏','mark')
     if(!knownKind||knownKind==='folder')add('显示在笔记栏','unmark')
-    if(ids.length===1)add('批量识别文件夹','scan')
     return list
   }
   function confirmSort(keep){
@@ -2958,7 +3532,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
   }
   return {commands,run,move,undo,moveError,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
 }
-module.exports={shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}
+module.exports={rowCreationLabel,shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}
 
 return module.exports
 })()
@@ -2985,15 +3559,16 @@ function option(name,title,tip=''){
 function settingsHTML({choices,preview,db},sort){
   const pages=[]
   const depth=`<div class="np-depth">
-    <div class="np-between"><span>默认目录层级</span>
+    <div class="np-between"><span>自动整理目录层级</span>
       <div class="np-step">
         <button type="button" data-step="-1" aria-label="减少一级">${symbol('minus')}</button>
-        <label><input type="number" name="depth" aria-label="默认目录层级" min="0" max="9007199254740991" step="1" required>级</label>
+        <label><input type="number" name="depth" aria-label="自动整理目录层级" min="0" max="9007199254740991" step="1" required>级</label>
         <button type="button" data-step="1" aria-label="增加一级">${symbol('plus')}</button>
       </div>
+      <button type="button" data-arrange>整理</button>
     </div>
     <div class="np-example"></div>
-    <small>设为 0 时仅手动指定。手动选择始终优先。</small>
+    <small role="status" class="np-summary">对所有笔记本整理一次。之后可以手动调整。</small>
   </div>`
   const note=preview?'':'在笔记栏打开思源菜单选择排序，会恢复跟随思源，并改变原生树中当前目录的子项顺序。'
   pages.push(['general','常规设置',`${choices?depth:''}
@@ -3004,6 +3579,14 @@ function settingsHTML({choices,preview,db},sort){
     ${option('nested','搜索包含下级笔记','搜索当前目录及下级笔记的标题，不跨文件夹。')}
     ${preview?'':option('auto','自动定位当前笔记','切换笔记时，双栏导航会自动定位到这篇笔记。')}`])
   if(!preview)pages.push(['paint','外观与操作',`<h3>外观与操作</h3>
+    <label class="np-sort">
+      <span class="np-between">文件夹标记样式<select name="markStyle" aria-label="文件夹标记样式">
+        <option value="line">底部横线</option>
+        <option value="dot">中间小点</option>
+        <option value="none">无任何提示</option>
+      </select></span>
+      <small>只影响标记模式和文件夹模式下的图标，隐藏提示会保留已有标记。</small>
+    </label>
     ${option('purpleSelection','选中和悬停时显示紫色')}
     ${option('showMore','行尾显示 <span class="np-key">'+icon('dots')+'</span> 更多操作')}
     ${option('showAdd','行尾显示 <span class="np-key">'+symbol('plus')+'</span> 快速新建')}`])
@@ -3031,13 +3614,22 @@ function settingsHTML({choices,preview,db},sort){
     <div class="two-nav-actions"><button>${icon('reset')}恢复默认</button>
       ${preview?'':'<span>'+symbol('cloud')+'设置可随思源同步</span>'}
       <button>取消</button><button class="primary">保存</button>
-    </div>`
+    </div>
+    ${choices?`<dialog class="two-nav-dialog np-confirm" aria-label="整理所有笔记本">
+      <h2>整理所有笔记本？</h2>
+      <p data-rule></p>
+      <p>包括已关闭的笔记本。已有的手动分栏会被覆盖，文档的实际位置不变。本次只整理一次。</p>
+      <div class="np-confirm-actions">
+        <button type="button" data-back autofocus>取消</button>
+        <button type="button" class="primary" data-confirm>确认整理</button>
+      </div>
+    </dialog>`:''}`
 }
 
 // Illustrate the automatic placement rule using the tutorial's fictional notes.
 function depthExample(n){
   if(!Number.isSafeInteger(n)||n<0)return '<small>请输入不小于 0 的整数。</small>'
-  const message=n===0?'只把手动指定的目录放在左栏。':n===2?'从笔记本往下数，前两级在左栏，第三级起在右栏。':
+  const message=n===0?'所有文档都将进入笔记栏。':n===2?'从笔记本往下数，前两级在左栏，第三级起在右栏。':
     '从笔记本往下数，前 '+n+' 级在左栏，其余在右栏。'
   const row=(glyph,title,level,active=false,open=false)=>
     `<div class="np-line np-indent-${level}${active?' np-active':''}">${open?icon('down'):''}${icon(glyph)}${title}</div>`
@@ -3089,7 +3681,8 @@ const navigatorSorts={native:'思源原顺序',asc:'标题升序',desc:'标题�
 function optionsFor(value={}){
   const defaults={purpleSelection:false,showMore:false,showAdd:false,auto:true,nested:true,rememberTree:true,rememberWidth:true,rememberScroll:true}
   for(const key of Object.keys(defaults))if(typeof value?.[key]==='boolean')defaults[key]=value[key]
-  return {...defaults,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
+  const markStyle=['dot','none'].includes(value?.markStyle)?value.markStyle:'line'
+  return {...defaults,markStyle,density:value?.density==='compact'?'compact':'standard',sort:typeof value?.sort==='string'&&Object.hasOwn(navigatorSorts,value.sort)?value.sort:'native'}
 }
 function layoutFor(raw,options,find){
   const data=raw||{},out={}
@@ -3120,7 +3713,14 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
   // Only the standalone preview and explicitly injected adapters use a key.
   const keyFor=workspace=>preview?'two-nav-horizontal-v3':io&&'layout/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
-  if(db)raw={options:db.get('settings'),layout:{...db.get('tree'),...db.get('width'),...db.get('scroll')}}
+  // Unknown extension keys must never override a standard preference.
+  const extraKeys=['markStyle']
+  function combined(settings,extra){
+    const options={...settings}
+    for(const key of extraKeys)options[key]=extra?.[key]
+    return options
+  }
+  if(db)raw={options:combined(db.get('settings'),db.get('settings-extra')),layout:{...db.get('tree'),...db.get('width'),...db.get('scroll')}}
   else try{
     if(workspace===null)throw Error('No workspace identity')
     if(preview)io??=window.localStorage
@@ -3196,16 +3796,21 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       const box=dialog=document.createElement('dialog')
       box.className='two-nav-dialog two-nav-preferences'
       box.setAttribute('aria-label','Two Navigator 设置')
-      const origin=db&&{options:{...store.options},base:db.get('settings'),depth:choices.depth}
+      const origin=db&&{options:{...store.options},base:db.get('settings'),extra:db.get('settings-extra'),depth:choices.depth}
       box.innerHTML=settingsHTML({choices,preview,db},sortOptions())
       const depth=box.querySelector('input[name="depth"]')
-      const sort=box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
+      const sort=box.querySelector('select[name=sort]')??box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
+      const markStyle=box.querySelector('select[name=markStyle]')
       const replay=checks.find(input=>input.name==='replayWelcome')
       const inputs=checks.filter(input=>input!==replay)
       if(depth)depth.value=String(choices.depth)
       const view=bindSettings(box,depth)
       let resetDensity=false
-      function fill(opts){if(sort)sort.value=opts.sort;for(const input of inputs)input.checked=opts[input.name]}
+      function fill(opts){
+        if(sort)sort.value=opts.sort
+        if(markStyle)markStyle.value=opts.markStyle
+        for(const input of inputs)input.checked=opts[input.name]
+      }
       fill(store.options)
       const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
       // This one-shot action belongs to this workspace, never to settings.json.
@@ -3251,25 +3856,15 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         if(!save.disabled)box.close()
       }
       box.oncancel=event=>{if(save.disabled)event.preventDefault()}
-      const controls=[...view.buttons,...checks,depth,sort,save,reset,cancel].filter(Boolean)
+      const controls=[...view.buttons,...checks,depth,sort,markStyle,save,reset,cancel].filter(Boolean)
+      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open)
       save.onclick=async()=>{
         if(save.disabled||dialog!==box)return
-        if(depth){
-          const value=depth.valueAsNumber
-          if(!depth.validity.valid||!Number.isSafeInteger(value)||value<0){
-            view.select('general')
-            depth.focus()
-            depth.reportValidity()
-            notify?.('目录层级应为非负整数。')
-            return
-          }
-          if(value!==(origin?.depth??choices.depth)&&!store.changeDepth(value,true))return
-        }
-        const value={sort:sort?.value,density:resetDensity?'standard':store.options.density}
+        const value={sort:sort?.value,markStyle:markStyle?.value??store.options.markStyle,density:resetDensity?'standard':store.options.density}
         for(const input of inputs)value[input.name]=input.checked
         for(const el of controls)el.disabled=true
         try{
-          const ok=await store.apply(value,resetDensity?'reset':undefined,depth?.valueAsNumber,origin)
+          const ok=await store.apply(value,resetDensity?'reset':undefined,undefined,origin)
           if(ok===false||dialog!==box||!box.isConnected)return
           if(replay){
             resetDensity=false
@@ -3362,27 +3957,43 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     }))
   }
   async function applySettings(value,intent,depth,origin){
-    const previous=origin?.options||store.options,next=optionsFor(value),patch={}
-    const reset=intent==='reset'
-    for(const k of Object.keys(next))if(reset||next[k]!==previous[k]||k===intent)patch[k==='sort'?'displaySort':k]=next[k]
-    if(depth!==undefined&&(reset||depth!==(origin?.depth??choices.depth)))patch.depth=depth
+    const previous=origin?.options||store.options,next=optionsFor(value)
+    const reset=intent==='reset',token=db.token?.()
+    const normal={},extra={}
+    for(const key of Object.keys(next)){
+      if(!reset&&next[key]===previous[key]&&key!==intent)continue
+      const patch=extraKeys.includes(key)?extra:normal
+      patch[key==='sort'?'displaySort':key]=next[key]
+    }
+    // Snapshot both bases before the first await. Each file has its own acknowledgement.
+    const writes=[
+      ['settings',normal,'base',origin?.base??db.get('settings')],
+      ['settings-extra',extra,'extra',origin?.extra??db.get('settings-extra')]
+    ]
+    let savedNormal=false
     try{
-      if(Object.keys(patch).length)await db.save('settings',patch,origin?.base??db.get('settings'))
+      for(const [group,patch,slot,base] of writes){
+        if(!Object.keys(patch).length)continue
+        if(closed||token!==db.token?.())throw Error('会话已变化，请重新打开设置。')
+        if(!await db.save(group,patch,base))return false
+        savedNormal=group==='settings'
+        // Keep a failed second save retryable without claiming peer updates.
+        if(origin){
+          origin[slot]={...base,...patch}
+          for(const [key,v] of Object.entries(patch))origin.options[key==='displaySort'?'sort':key]=v
+        }
+      }
       if(reset){
         delete store.layout.left
         delete store.layout.positions
         for(const fn of listeners)fn(store.options,true)
         await Promise.all(Object.keys(layoutKeys).map(clearLayout))
       }
-      // If the independent replay save fails, a retry must start from the
-      // options just saved, without taking ownership of any peer changes.
-      if(origin){
-        origin.base={...origin.base,...patch}
-        origin.options=next
-        if(depth!==undefined)origin.depth=depth
-      }
       return true
-    }catch(e){notify?.(e.message);return false}
+    }catch(e){
+      notify?.((savedNormal?'常规设置已保存，文件夹标记样式未确认。':'')+e.message)
+      return false
+    }
   }
   function receive(g,values,external,was){
     if(closed)return
@@ -3397,14 +4008,18 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       }
       return
     }
-    if(g!=='settings')return
+    if(g!=='settings'&&g!=='settings-extra')return
     const prev=store.options
-    store.options=optionsFor({...values,sort:values.displaySort})
+    const settings=g==='settings'?values:db.get('settings')
+    const extra=g==='settings-extra'?values:db.get('settings-extra')
+    store.options=optionsFor({...combined(settings,extra),sort:settings?.displaySort})
     refreshing=true
     try{
-      for(const [group,key] of Object.entries(memory))if(!store.options[key]&&prev[key])clearLayout(group)
-      store.layout=layoutFor(store.layout,store.options)
-      if(values.depth!==choices.depth)store.changeDepth?.(values.depth??choices.defaultDepth,false,true)
+      if(g==='settings'){
+        for(const [group,key] of Object.entries(memory))if(!store.options[key]&&prev[key])clearLayout(group)
+        store.layout=layoutFor(store.layout,store.options)
+        choices.acceptDepth?.(values.depth)
+      }
       if(Object.keys(prev).some(k=>prev[k]!==store.options[k]))for(const fn of listeners)fn(prev)
     }finally{refreshing=false}
   }
@@ -3420,12 +4035,67 @@ function sortOptions(){
 }
 module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,createPreferences}
 
+// This action is independent of the general settings Save / Reset buttons.
+function bindOrganizer(box,depth,controls,organize,live){
+  const button=box.querySelector('[data-arrange]'),status=box.querySelector('.np-summary')
+  const prompt=box.querySelector('.np-confirm'),rule=prompt.querySelector('[data-rule]')
+  const back=prompt.querySelector('[data-back]'),confirm=prompt.querySelector('[data-confirm]')
+  const initial=status.textContent,example=depth.oninput
+  controls.push(button)
+  depth.oninput=()=>{example();status.textContent=initial}
+  let pending
+  function dismiss(){
+    pending=null
+    prompt.close()
+    if(live())button.focus({preventScroll:true})
+  }
+  back.onclick=dismiss
+  prompt.oncancel=e=>{e.preventDefault();dismiss()}
+  prompt.onkeydown=e=>{
+    e.stopPropagation()
+    if(e.key!=='Escape'||e.isComposing||e.keyCode===229||e.defaultPrevented)return
+    e.preventDefault()
+    dismiss()
+  }
+  button.onclick=()=>{
+    if(button.disabled||prompt.open||!live())return
+    const limit=depth.valueAsNumber
+    if(!Number.isSafeInteger(limit)||limit<0){status.textContent='请输入非负整数。';return}
+    try{
+      pending={limit,context:organize.capture()}
+      rule.textContent=limit===0?'按 0 级整理，所有文档都进入笔记栏。':
+        '前 '+limit+' 级文档进入目录栏，其余进入笔记栏。'
+      prompt.showModal()
+      back.focus({preventScroll:true})
+    }catch(error){pending=null;status.textContent=error.message}
+  }
+  confirm.onclick=async()=>{
+    if(!prompt.open||!pending||!live())return
+    const {limit,context}=pending
+    pending=null
+    prompt.close()
+    if(limit!==depth.valueAsNumber){status.textContent='层级已变化，请重新确认。';return}
+    for(const el of controls)el.disabled=true
+    try{
+      status.textContent='正在整理所有笔记本…'
+      const count=await organize.apply(limit,context,live)
+      if(live())status.textContent='已按 '+limit+' 级整理全部 '+count+' 个笔记本。'
+    }catch(error){if(live())status.textContent=error.message}
+    finally{
+      if(live()){
+        for(const el of controls)el.disabled=false
+        if(document.activeElement===document.body)button.focus({preventScroll:true})
+      }
+    }
+  }
+}
+
 return module.exports
 })()
 // hierarchy-service.js
 modules["hierarchy-service.js"]=(()=>{
 const module={exports:{}}
-const {placementOf,resolveKind}=modules["document-tree.js"]
+const {placementOf}=modules["document-tree.js"]
 const {moveSnapshot,planRestore,simulateMove,planHierarchy}=modules["hierarchy.js"]
 const {moveIndex}=modules["moves.js"]
 function createMoveHistory(now=Date.now,makeIndex=moveIndex,simulate=simulateMove){
@@ -3447,7 +4117,7 @@ function createMoveHistory(now=Date.now,makeIndex=moveIndex,simulate=simulateMov
         hints.set(id,{book:to.book,path:to.path,old})
       }
     }
-    return hints
+    return {hints,expected:after}
   }
   function current(){
     for(const [id,hint] of recent)if(hint.old.every(x=>x.expires<=now()))recent.delete(id)
@@ -3492,19 +4162,17 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     const fromPaths=step.ids.map(id=>index.location(index.byId.get(id)).path)
     return request('/api/filetree/moveDocs',{toNotebook:dest.book,toPath:dest.path,fromPaths})
   }
-  function verify(before,after,plan,step,hasRemaining){
+  function verify(before,after,plan,step,hasRemaining,expected){
     const a=makeIndex(before.rows),b=makeIndex(after.rows)
     const moving=new Set(step.ids),dest=step.parentId
     // Correct neighbours alone cannot prove that the native reset succeeded.
     if(step.removeSorts&&after.modes[dest]!==6)return false
     if(step.keepSort&&!same(scopeKey(before,plan)[1],scopeKey(after,plan)[1]))return false
-    // Compare persisted intent, then check the resulting projection against
-    // the verified parent chain. A true move can change the effective pane.
     function sameEntry(x,y){
-      if(!x||!y||x.title!==y.title||placementOf(x)!==placementOf(y)||x.depthLimit!==y.depthLimit)return false
-      if(y.depthLimit===undefined)return x.kind===y.kind
-      const depth=b.location(y).path.split('/').length-1
-      return y.sourceDepth===depth&&resolveKind(y.placement,depth,y.depthLimit)===y.kind
+      // The saved placement must stay fixed. The visible pane must match the
+      // prediction made before writing, including every unselected descendant.
+      if(!x||!y||x.title!==y.title||expected.byId.get(x.id)?.kind!==y.kind||placementOf(x)!==placementOf(y))return false
+      return y.sourceDepth===undefined||y.sourceDepth===b.location(y).path.split('/').length-1
     }
     const changedParents=new Set([dest,...step.ids.map(id=>a.byId.get(id).parentId)])
     const unaffected=xs=>xs.filter(id=>!moving.has(id))
@@ -3547,7 +4215,6 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
     }
     const got=order(b,dest)
     if(step.position!=='inside'){
-      const expected=makeIndex(helpers.simulateMove(a,step,after.modes[dest]))
       if(!same(got,order(expected,dest)))return false
     }else if(after.modes[dest]===6&&!same(got.filter(k=>moving.has(k)),step.ids))return false
     return true
@@ -3644,7 +4311,7 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
           throw Error('排序预检已改变，请重新操作')
         if(resolved)step.removeSorts=false
         guard()
-        const hints=history.stage(index,step)
+        const {hints,expected}=history.stage(index,step)
         guard()
         diagnosticHints=hints
         step.ids.forEach(id=>sent.add(id))
@@ -3659,7 +4326,7 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
           if(ms)await new Promise(r=>setTimeout(r,ms))
           try{
             const next=await readMoveScope(plan,observe,hints)
-            if(verify(current,next,plan,step,i+1<steps.length)){observed=next;break}
+            if(verify(current,next,plan,step,i+1<steps.length,expected)){observed=next;break}
           }catch(error){indexLag=error.code==='NAV_INDEX_LAG'}
         }
         if(!observed)throw Error('未能完整确认移动结果')
@@ -3677,6 +4344,10 @@ function createHierarchyWriter({request,readMoveScope,makeIndex=moveIndex,histor
       if(plan.restore&&!same(plan.restore.orders,orders))throw Error('文档已移动，但未能核实原位置')
       const record=plan.restore?null:{
         id:plan.id,roots:plan.roots,ids:plan.ids,parents:plan.parents,
+        deferredFolders:plan.roots.filter(id=>{
+          const row=start.byId.get(id)
+          return row.kind==='note'&&row.placement==='folder'
+        }),
         orders:plan.parents.map(id=>order(start,id)),after:helpers.moveSnapshot(updated,plan),
         modes:plan.parents.map(k=>state.modes[k]),fromLabel:plan.fromLabel
       }
@@ -4034,7 +4705,7 @@ function hsvToHex(h,s,v){
 }
 // Re-read the specific target, including after a lost response. A retry can
 // finish a failed local save without submitting a confirmed native icon again.
-async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon}){
+async function saveAppearance({row,scope,original,draft,request,allowed,saveLocal,confirmedIcon,layout}){
   const book=row.kind==='book'
   if(draft.background&&draft.backgroundOpacity!==undefined&&draft.backgroundOpacity!==opacityOf(draft))throw Error('背景透明度无效')
   const local=draft.color!==original.color||washColor(draft)!==washColor(original)
@@ -4061,7 +4732,7 @@ async function saveAppearance({row,scope,original,draft,request,allowed,saveLoca
     const attrs=await request('/api/attr/getBlockAttrs',{id:row.id})
     if(!attrs||typeof attrs!=='object'||Array.isArray(attrs)||attrs.id!==undefined&&attrs.id!==row.id||
       attrs.title&&attrs.title!==row.title||
-      !matchesPlacement(row,attrs))throw Error('文档已变化')
+      attrs['custom-hidden']==='true'||(layout?layout.kindFor(row.id,row.path)!==row.kind:!matchesPlacement(row,attrs)))throw Error('文档已变化')
     return attrs.icon||''
   }
   const icon=await current()
@@ -4472,7 +5143,7 @@ function appearanceStore(scope,plugin,canWrite,refresh,request){
       let iconSaved=false
       const allowed=()=>!disposed&&popup===box&&canWrite(origin)
       try{
-        await saveAppearance({row:target,scope,original,draft:{...draft},request,allowed,
+        await saveAppearance({row:target,layout:plugin.placements,scope,original,draft:{...draft},request,allowed,
           confirmedIcon:value=>{target.icon=value;iconSaved=true},
           saveLocal(data){
             const patch=colorPatch(original,data)
@@ -4890,6 +5561,7 @@ const {treeEntry,toolboxGlyph,setIconColors}=modules["notebook-color.js"]
 const {project,expandBranch,locationFor,partitionNotes,markedTitle}=modules["tree.js"]
 const {bindShortcutDrag}=modules["shortcuts.js"]
 const {describeTarget}=modules["folders.js"]
+const {rowCreationLabel}=modules["folder-ui.js"]
 const {documentLocation}=modules["document-tree.js"]
 function bindTitleInput(input,onQuery){
   let composing=false,last=input.value
@@ -4957,17 +5629,24 @@ function pageTail(last,event){
   const elapsed=event.timeStamp-last.timeStamp
   return elapsed>=0&&elapsed<=300&&Math.hypot(event.clientX-last.clientX,event.clientY-last.clientY)<=6
 }
-function titleAction({kind,children,notes=false,folders=false,mode,browse,single,keyboard}){
+function browseAsFolder(browse,marked){
+  return browse==='folder'&&marked===true
+}
+function titleAction({kind,children,notes=false,folders=false,mode,browse,single,keyboard,marked=false}){
   if(kind==='book')return 'browse'
+  if(browse==='folder'){
+    if(!browseAsFolder(browse,marked))return 'open'
+    if(kind==='note')return children?'toggle':'keep'
+    return !single&&children?'toggleFolder':'browse'
+  }
   if(kind==='folder'){
-    if(browse==='folder')return !single&&children?'toggleFolder':'browse'
     // In one pane the title always enters the list; the arrow owns the branch.
     if(!keyboard&&(children||notes)){
       if(mode===2)return 'delay'
       if(mode===1)return single||!children?'browse':'toggleFolder'
     }
   }
-  if(keyboard||browse==='folder')return 'open'
+  if(keyboard)return 'open'
   if(!children&&folders)return mode===1?'folders':mode===2?'delay':'open'
   if(!children)return 'open'
   return mode===1?'toggle':mode===2?'delay':'open'
@@ -5056,9 +5735,9 @@ function canDrop(plan,pins,fixed,visible){
   return ids.every(visible)&&(plan.kind!=='note'||Array.isArray(pins)&&
     [...ids,...(plan.steps||[]).map(step=>step.targetId)].every(id=>!fixed.has(id)))
 }
-// The footer and empty space must never expose destructive actions for an implied target.
+// Only explicit row selections may change panes.
 function navigationMenus(actions,find,selected,currentDir,clearSelection,visible=()=>true,revision=()=>0){
-  function menu(id,x,y,native=false){
+  function menu(id,x,y,native=false,pane){
     const ids=selected.has(id)?[...selected]:[id]
     const target=find(id)
     if(!target||!actions.commands)return
@@ -5074,14 +5753,17 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
       ids.every(k=>find(k)&&(!native&&!explicit?dir===k:visible(k)))&&
       (explicit?selected.size===ids.length&&ids.every(k=>selected.has(k)):!selected.size)
     if(native&&actions.treeMenu){
-      actions.treeMenu(ids,find,x,y,kind,false,current)
+      actions.treeMenu(ids,find,x,y,kind,false,current,actions.openCreated)
       return
     }
     const expected=ids.map(id=>{
       const r=describeTarget(id,find)
       return {id,notebookId:r.book,path:r.path,title:r.title,placement:r.placement,depthLimit:r.depthLimit}
     })
-    const items=actions.commands(ids,commonBook(ids,find),kind,{expected})
+    const single=ids.length===1?describeTarget(id,find):undefined
+    const items=actions.commands(ids,commonBook(ids,find),kind,{
+      expected,pane,parent:native?single:undefined,directory:pane?single:undefined,openCreated:actions.openCreated
+    })
     actions.menu(items.map(item=>typeof item?.click!=='function'?item:{...item,click:()=>{
       if(current())return item.click()
       actions.notify?.('菜单目标已变化，请重新选择。')
@@ -5089,6 +5771,7 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
   }
   function context(e){
     if(!actions.commands||e.target.closest('input,select'))return
+    if(e.target.closest('footer,.grip'))return
     if(e.target.closest('.shortcut-box')){e.preventDefault();e.stopPropagation();return}
     const pin=e.target.closest('.pin-link')
     if(pin){
@@ -5107,12 +5790,15 @@ function navigationMenus(actions,find,selected,currentDir,clearSelection,visible
     }
     if(e.target.closest('.pins'))return
     const row=e.target.closest('.row')
+    // Clearing a previous selection may rebuild the header and detach the target.
+    const pane=e.target.closest('.nav')?'left':e.target.closest('.list')?'right':undefined
+    if(!row&&(!pane||e.target.closest('button')))return
     const id=row?row.querySelector('.label')?.dataset.id:currentDir()
     if(!id)return
     e.preventDefault()
     e.stopPropagation()
     if(!row)clearSelection()
-    menu(id,e.clientX,e.clientY,!!row)
+    menu(id,e.clientX,e.clientY,!!row,row?undefined:pane)
   }
   return {menu,context}
 }
@@ -5202,7 +5888,6 @@ function mount(root,rows,actions={}){
     expand:'M6 9l6-5 6 5M6 15l6 5 6-5',
     folder:'M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2Z',
     doc:'M6 2h8l5 5v14a1 1 0 01-1 1H6a1 1 0 01-1-1V3a1 1 0 011-1M13 2v6h6M9 12h6M9 16h5',
-    manage:'M2 6a2 2 0 012-2h5l2.5 3H20a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2ZM12 10v7m-3.5-3.5h7',
     undo:'M9 4 4 9l5 5M4 9h10a6 6 0 010 12h-3',
     reset:'M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6',
     more:'M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6',
@@ -5361,14 +6046,24 @@ function mount(root,rows,actions={}){
   const stopImages=watchImageReadiness(root)
   let pins=live?undefined:[],pinsCollapsed=false,marking=false,saving=null,disposed=false
   let fixedIds=new Set(),browseMode='normal',browsing=false
+  const isMarked=actions.isMarked??(()=>false)
+  const markAttr=id=>isMarked(id)?' data-folder-mark':''
+  function paintMarks(){
+    if(disposed)return
+    for(const button of root.querySelectorAll('.label[data-id],[data-act=jump][data-id]')){
+      const item=find(button.dataset.id)
+      button.toggleAttribute('data-folder-mark',!!item&&item.kind!=='book'&&isMarked(item.id))
+    }
+  }
   function markTools(){
     const box=$('.mark-tools')
     const anchor=s.hidden==='left'?$('.list .filter'):shortcutBox
     if(box.nextElementSibling!==anchor)anchor.before(box)
     box.hidden=!marking
     root.classList.toggle('marking',marking)
+    root.toggleAttribute('data-folder-mode',browseMode==='folder'&&!marking)
     box.setAttribute('role','status')
-    box.textContent=marking?(saving?'保存中 · '+saving.title:'标记模式 · 点击标题切换类型'):''
+    box.textContent=marking?(saving?'保存中 · '+saving.title:'标记模式 · 点击标题标记或取消文件夹'):''
     box.title=saving?.label||box.textContent
     if(marking&&!saving){
       const exit=document.createElement('button')
@@ -5427,7 +6122,7 @@ function mount(root,rows,actions={}){
       const icon=ok?iconFor(row):'?'
       const title=ok?path(id):'笔记本已关闭或文档已失效 · '+id
       return '<div class="shortcut-row" data-key="'+safe(id)+'" style="--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+'">'+
-        '<button data-act="jump" data-id="'+safe(id)+'" title="'+safe(title)+'">'+icon+'<span>'+safe(label)+'</span></button>'+
+        '<button data-act="jump"'+(ok?markAttr(id):'')+' data-id="'+safe(id)+'" title="'+safe(title)+'">'+icon+'<span>'+safe(label)+'</span></button>'+
         '<button data-act="unshortcut" data-id="'+safe(id)+'" title="从快捷方式移除" aria-label="移除快捷方式 '+safe(label)+'">×</button></div>'
     }).join('')+'</div>')
     if(!shortcutsCollapsed)shortcutBox.querySelector('.shortcut-list').scrollTop=top
@@ -5439,9 +6134,14 @@ function mount(root,rows,actions={}){
       actions.notify?.('文档不可用，请确认笔记本已打开或刷新目录。')
       return
     }
-    const browse=row.kind==='folder'&&browseMode==='folder'
-    if(browse)actions.cancelPending?.()
-    if(reveal(id,false,browse,'shortcut')&&!browse)actions.open?.(id)
+    const browse=browseAsFolder(browseMode,isMarked(id))
+    if(browse){
+      actions.cancelPending?.()
+      if(row.hasSubDocs)s.expanded.add(id)
+    }
+    if(!reveal(id,false,browse,'shortcut'))return
+    if(!browse)actions.open?.(id)
+    else if(row.kind==='note')noteList.querySelector('.label[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'})
   }
   function drawPins(){
     if(drag?.engaged()){pinsPending=true;return}
@@ -5460,7 +6160,7 @@ function mount(root,rows,actions={}){
       (isDir?safe(r.title):markedTitle(r.title,query,safe))
     const style=actions.style?.(r)||{}
     const quick=(act,title,text)=>'<button class="quick" data-act="'+act+'" title="'+title+'" aria-label="'+title+'" data-id="'+safe(r.id)+'">'+text+'</button>'
-    const tools=live&&!marking?quick('more','更多操作','⋮')+quick('add','快速新建','＋'):''
+    const tools=live&&!marking?quick('more','更多操作','⋮')+quick('add',rowCreationLabel(r.kind),'＋'):''
     const count=isDir&&r.count?'<small>'+r.count+'</small>':''
     const twist=r.hasChildren?button('arrow',(r.expanded?'折叠':'展开')+name,'toggle',r.id)
       .replace('title="','title="按住 Alt 点击展开整个分支 · '):'<i></i>'
@@ -5474,7 +6174,7 @@ function mount(root,rows,actions={}){
     const entry=live&&location?' data-nav-entry="'+safe(treeEntry(r))+'" data-nav-book="'+safe(location.book)+'"'+
       (source?' data-nav-source="'+safe(source)+'"':''):''
     return '<div class="level"'+glyph+entry+' style="--depth:'+r.depth+';--ink:'+(style.color||'inherit')+';--wash:'+(style.background||'transparent')+inkVars+'"><div class="row'+(style.background?' tinted':'')+' d'+r.depth+(on?' active':'')+(selected.has(r.id)?' picked':'')+(r.expanded?' expanded':'')+'">'+twist+
-    '<button class="label"'+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
+    '<button class="label"'+(r.kind==='book'?'':markAttr(r.id))+(isDir&&r.count?' data-notes="true"':'')+' data-kind="'+r.kind+'" aria-pressed="'+on+'" data-id="'+safe(r.id)+'" data-act="'+(isDir?'dir':'note')+'" title="'+safe(location?.label||'')+'">'+icon+'<span class="title">'+name+'</span>'+count+'</button>'+tools+'</div></div>'
   }
   // A color save must not rebuild thousands of rows or cancel a drag.
   function paintLooks({looks,backgrounds,inherited}){
@@ -5573,6 +6273,7 @@ function mount(root,rows,actions={}){
   }
   function applyQuick(){
     if(!live)return
+    root.dataset.markStyle=prefs.options.markStyle
     root.toggleAttribute('data-nav-more',prefs.options.showMore)
     root.toggleAttribute('data-nav-add',prefs.options.showAdd)
   }
@@ -5638,8 +6339,7 @@ function mount(root,rows,actions={}){
     }
     if(!live) $('article').innerHTML='<div class="cap">'+svg('doc')+ '<span title="'+safe(path(s.open))+'">'+safe(path(s.open))+'</span>'+button(s.full?'less':'more',s.full?'恢复导航和列表':'展开正文','full')+'</div><div class="body"><h2>'+safe(current.title)+'</h2><p>'+safe(current.body||(current.kind==='book'?'选择中栏笔记，查看示例正文。':'这篇示例文档还没有正文。'))+'</p></div>'
     reconcileSelection()
-    const manage=!marking&&actions.commands&&dir?button('manage','文件夹管理','manage'):''
-    $('footer').innerHTML=manage+button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
+    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
       '<span class="sort-status" role="status" aria-atomic="true"></span>'+button('undo','撤销排序','undo')+
       (live&&actions.locate?button('locate','定位当前笔记','locate'):'')+
       (live?button('reset','刷新文档树','refresh'):'<em>示例数据</em>'+button('reset','重置预览','reset'))
@@ -5765,6 +6465,11 @@ function mount(root,rows,actions={}){
     }
   }
   function chooseTitle(id,act,choice,detail){
+    if(choice==='keep'||(choice==='toggle'&&browseMode==='folder'&&detail>1)){
+      actions.cancelPending?.()
+      clearSelection()
+      return
+    }
     const directory=act==='dir'
     const switched=directory&&s.dir!==id
     anchor=beginTitle(selected,id)
@@ -5805,7 +6510,7 @@ function mount(root,rows,actions={}){
       const keep=live&&!directory&&detail===1&&!searching&&!fixedIds.has(id)
       actions.open?.(id,keep?retainTitle(id):undefined)
     }
-    change(s,act,id,live&&browsing?'folder':browseMode)
+    change(s,act,id,live&&browsing?'folder':'normal')
     draw()
     if(directory)restore(switched)
     save()
@@ -5830,7 +6535,7 @@ function mount(root,rows,actions={}){
     const title=act==='dir'||act==='note'
     menuRevision++
     if(!title||marking||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)titleGate.cancel()
-    if(marking&&['add','more','native-sort','manage','undo'].includes(act))return
+    if(marking&&['add','more','native-sort','undo'].includes(act))return
     if(saving&&['mode','dir','note'].includes(act))return
     if(act==='note'&&e.detail===1&&!marking&&!searching&&!fixedIds.has(id)){
       target.focus({preventScroll:true})
@@ -5869,7 +6574,8 @@ function mount(root,rows,actions={}){
       else if(act==='more')menu(id,left,bottom,true)
       else if(find(id)&&visible(id)){
         const parent=describeTarget(id,find)
-        actions.commands([id],parent.book,parent.kind,{parent}).find(i=>i.key==='new-note')?.click()
+        const key=parent.kind==='note'?'new-note':'new-folder'
+        actions.commands([id],parent.book,parent.kind,{parent,openCreated:actions.openCreated}).find(i=>i.key===key)?.click()
       }
       return
     }
@@ -5916,13 +6622,6 @@ function mount(root,rows,actions={}){
       if(!target.hidden&&!actions.waitingForTree?.())actions.undo?.(rows,{root,navigationRevision:revision,current:()=>!disposed&&!marking&&rows===prior&&root.isConnected})
       return
     }
-    if(act==='manage'){
-      // SiYuan closes the newly opened menu if this same click reaches the document.
-      e.stopPropagation()
-      const rect=target.getBoundingClientRect()
-      menu(selected.values().next().value??s.dir,rect.left,rect.bottom)
-      return
-    }
     if(actions.commands&&['dir','note'].includes(act)&&find(id)?.kind!=='book'&&
        (e.metaKey||e.ctrlKey||e.shiftKey)){
       const list=target.closest('.scroll')
@@ -5938,7 +6637,13 @@ function mount(root,rows,actions={}){
       const children=!!target.closest('.row')?.querySelector('[data-act=toggle]')
       const mode=actions.parentTitleMode?.()??0
       const folders=act==='note'&&!query&&!children&&mode!==0&&rows.some(r=>r.parentId===id&&r.kind==='folder')
-      const args={kind:item.kind,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
+      const marked=isMarked(id)
+      if(query&&act==='note'&&browseAsFolder(browseMode,marked)&&item.hasSubDocs){
+        titleGate.cancel()
+        jump(id)
+        return
+      }
+      const args={kind:item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
       const choice=titleAction(args)
       if(choice==='delay'){
         // Change the modifier-click anchor now. Only opening/toggling waits.
@@ -6039,7 +6744,7 @@ function mount(root,rows,actions={}){
       leftTop=0
     }
     applyQuick()
-    if(live&&Object.keys(prev).every(k=>['showMore','showAdd'].includes(k)||prev[k]===prefs.options[k]))return
+    if(live&&Object.keys(prev).every(k=>['showMore','showAdd','markStyle'].includes(k)||prev[k]===prefs.options[k]))return
     // A tint-only change must not replace focused nodes or clear multiselect.
     if(live&&prev.purpleSelection!==prefs.options.purpleSelection){
       root.toggleAttribute('data-purple-selection',prefs.options.purpleSelection)
@@ -6281,6 +6986,7 @@ function mount(root,rows,actions={}){
   dispose.find=find
   dispose.engaged=gesturing
   dispose.paintLooks=paintLooks
+  dispose.paintMarks=paintMarks
   dispose.repaint=draw
   dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
   dispose.reveal=reveal
@@ -6302,13 +7008,14 @@ function mount(root,rows,actions={}){
   dispose.sortStatus=sortStatus
   return dispose
 }
-module.exports={scrollInput,hasSavedScroll,mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}
+module.exports={browseAsFolder,scrollInput,hasSavedScroll,mount,watchTitleKeys,navigationRevision,moveViewState,focusedTitle,beginTitle,pageTail,nextHidden,shownPage,titleAction,clickDelay,pageForTarget,bindTitleInput,extendSelection,browseSelection,change,clampWidth,showReaderOnly,commonBook,navigationMenus,trimSelection,isMarkClick,canDrop,keepMoveDirectory}
 
 return module.exports
 })()
 // native-menu.js
 modules["native-menu.js"]=(()=>{
 const module={exports:{}}
+const {rowCreationLabel}=modules["folder-ui.js"]
 // Desktop openDocTreeMenu distinguishes a notebook by the absence of id.
 // Use the source parent chain, never the visible depth or the current editor.
 function treeMenuItems(ids,find,rootDoc=false){
@@ -6548,9 +7255,10 @@ function promoteNavigator(win,kind,count=1){
   if(!nested||!owner.parentElement||!list.ownerDocument)return
   const nodes=[...nested.children]
   const names=nodes.map(label)
-  const allowed=kind==='book'?['新建文档','新建文件夹','外观设置']:
-    ['新建文档','新建子文件夹',kind==='note'?'显示在目录栏':'显示在笔记栏','外观设置','添加到快捷方式','从快捷方式移除']
-  if(!names.includes('新建文档')||!names.includes('外观设置')||
+  const createLabel=rowCreationLabel(kind)
+  const allowed=kind==='book'?[createLabel,'外观设置']:
+    [createLabel,kind==='note'?'显示在目录栏':'显示在笔记栏','外观设置','添加到快捷方式','从快捷方式移除']
+  if(!names.includes(createLabel)||!names.includes('外观设置')||
      names.some(n=>!allowed.includes(n))||new Set(names).size!==names.length||
      names.includes('添加到快捷方式')&&names.includes('从快捷方式移除'))return
   const separator=list.ownerDocument.createElement('div')
@@ -6615,13 +7323,13 @@ function addNavigatorMenu(detail,commands,kindFor,appearance,current,resolveTarg
     }})
     return
   }
-  const source=commands(ids,scope,kind,{parent:own?edit.parent:undefined,expected})
+  const source=commands(ids,scope,kind,{parent:own?edit.parent:undefined,openCreated:own?edit.openCreated:undefined,expected})
   const submenu=[]
   if(own){
-    // Keep sibling creation and third-party entries untouched. No scan on these rows.
+    // Keep sibling creation and third-party entries untouched.
     for(const key of ['new-note','new-folder','mark','unmark']){
       const item=source.find(v=>v.key===key)
-      if(item)submenu.push({...item,label:key==='new-folder'&&!isBook?'新建子文件夹':item.label})
+      if(item)submenu.push({...item})
     }
     submenu.push({label:'外观设置',icon:'iconSettings',click:edit})
     if(!isBook&&edit.shortcut)submenu.push(edit.shortcut)
@@ -6690,7 +7398,7 @@ const {createWelcome,bindWelcomeOpen}=modules["welcome.js"]
 const dockType='TwoNavigatorDock'
 const {notebookAction}=modules["notebook.js"]
 const {workspaceChoices}=modules["choices.js"]
-const {projectPlacement}=modules["document-tree.js"]
+const {createPlacementStore,placementActions}=modules["placement-store.js"]
 const {createHost,readNavigation,readRecovery,latestReads,serialOpener,metadataSorts,removalAudit,bindChanges,bindLocator}=modules["host.js"]
 const {bindMoveCommands}=modules["hotkeys.js"]
 const {escapeNavMessage,folderUI}=modules["folder-ui.js"]
@@ -6698,7 +7406,7 @@ const {layoutScope,createPreferences}=modules["preferences.js"]
 const {createMoveService,createSortQueue}=modules["moves.js"]
 const {createMoveHistory,createHierarchyWriter}=modules["hierarchy-service.js"]
 const {createShortcutStore}=modules["shortcuts.js"]
-const {prepareDisplayRows,describeTarget,createFolderService,instantMarker}=modules["folders.js"]
+const {describeTarget,createFolderService,instantMarker}=modules["folders.js"]
 const {appearanceStore}=modules["appearance.js"]
 const {mount}=modules["view.js"]
 const {watchRemovalConfirmation,treeMenuItems,showTreeMenu,navigatorMenuLabel,navigatorSymbol,addNavigatorMenu}=modules["native-menu.js"]
@@ -6715,20 +7423,21 @@ async function request(url,body){
 }
 
 function setupFolderActions(plugin,scope){
-  let active=true,delayed
+  let active=true,delayed,organizing=false
   const pendingViews=new Set()
   const listeners=new Set(),sortListeners=new Set(),shortcuts=createShortcutStore(scope,undefined,plugin.store,m=>showMessage(m,4000))
   let menuEpoch=0
   const token=plugin.store.token
   const editable=origin=>active&&plugin.store.editable(origin)
   const notebook=notebookAction({Dialog,request,token,maxTitle:Constants?.SIZE_TITLE,
-    canWrite:origin=>editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
+    canWrite:origin=>!organizing&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
     refresh:books=>{bindWorkspace(books);refreshAfterWrite()},notify:text=>showMessage(text,4200)})
-  const canWrite=origin=>editable(origin)&&!notebook.occupied()
-  const getDepth=()=>plugin.prefs.choices.depth
-  const service=createFolderService({request,canWrite,token,getDepth,newId:()=>window.Lute.NewNodeID()})
+  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing
+  const layout=plugin.placements
   const history=createMoveHistory()
-  const host=createHost(request,null,history,getDepth)
+  const host=createHost(request,null,history,undefined,bindWorkspace,layout)
+  const actions=placementActions(layout,host.readTree,request,origin=>editable(origin)&&!notebook.occupied())
+  const service=createFolderService({request,canWrite,token,layout,actions,load:host.readTree,newId:()=>window.Lute.NewNodeID()})
   const relocate=createHierarchyWriter({request,history,readMoveScope:host.readMoveScope})
   const writer=createMoveService({request,canWrite,token,relocate,readSortScope:host.readSortScope,checkTargets:host.checkTargets})
   const moves=createSortQueue({
@@ -6745,14 +7454,13 @@ function setupFolderActions(plugin,scope){
     onNotice:message=>showMessage(escapeNavMessage(message),4000),
     onError:(...args)=>ui.moveError(...args)
   })
-  // First paint in a newly opened dock may still see the pre-conversion
-  // SQL marker. Remember only which values need a live attribute check.
-  const painters=new Set(),confirmedKinds=new Map()
+  const painters=new Set()
   function refreshAfterWrite(id,kind,confirmedIds=[]){
     if(!active)return
-    for(const target of confirmedIds)confirmedKinds.set(target,kind)
-    if(id&&kind==='folder')confirmedKinds.set(id,kind)
     for(const fn of listeners)fn(id,kind,confirmedIds)
+    // A verified placement has no pending native attribute write. Keep the
+    // immediate refresh, and leave any earlier creation's delayed read intact.
+    if(confirmedIds.length)return
     clearTimeout(delayed)
     delayed=setTimeout(()=>listeners.forEach(fn=>fn()),1600)
   }
@@ -6761,8 +7469,7 @@ function setupFolderActions(plugin,scope){
     return !state.pending&&!state.blocked&&!pendingViews.size
   }
   const marker=instantMarker({
-    service,allow:()=>canWrite()&&orderReady()&&!ui.occupied()&&!look.occupied(),
-    changed:(id,kind)=>refreshAfterWrite(id,kind,id?[id]:[]),
+    service,db:plugin.store,allow:origin=>canWrite(origin)&&orderReady()&&!ui.occupied()&&!look.occupied(),
     notify:(message,ms=4000)=>showMessage(escapeNavMessage(message),ms)
   })
   const available=origin=>canWrite(origin)&&!marker.busy()
@@ -6801,7 +7508,7 @@ function setupFolderActions(plugin,scope){
       own?showNative.kindFor:null,own?showNative.appearance:null,own?showNative.commandGuard(detail.items):null,own?null:service.menuPlacement,
       own?showNative.targetsFor(detail.items):null)
   }
-  function treeMenu(ids,find,x,y,kind,sort=false,stillSelected=()=>true){
+  function treeMenu(ids,find,x,y,kind,sort=false,stillSelected=()=>true,openCreated){
     if(sort&&!canWrite()){if(active)showMessage('只读模式下不能更改思源排序');return}
     if(!active)return
     if(marker.busy()||ui.occupied()||look.occupied()){showMessage('请先完成当前操作');return}
@@ -6828,6 +7535,7 @@ function setupFolderActions(plugin,scope){
     const [target]=targets
     const edit=()=>look.open(target)
     edit.parent=target
+    edit.openCreated=openCreated
     edit.current=()=>{
       if(valid())return true
       if(active)showMessage('条目或状态已变化，请刷新后重选。')
@@ -6849,22 +7557,30 @@ function setupFolderActions(plugin,scope){
     menu.open({x,y})
     if(accent)menu.element?.querySelectorAll?.('.b3-menu__item').forEach(n=>n.classList.add('two-nav-command'))
   }
-  plugin.prefs.changeDepth=(value,probe=false,confirmed=false)=>{
-    if(!active||!confirmed&&(notebook.occupied()||!orderReady()||marker.busy()||ui.occupied()||look.occupied())){
-      showMessage('请完成当前操作或核对文档树后再调整目录层级。')
-      return false
-    }
-    if(probe)return true
+  function layoutChanged(group,value,external){
+    if(!active||group!=='placements'||!external)return
     ++menuEpoch
-    moves.invalidate()
-    plugin.prefs.choices.acceptDepth(value)
-    for(const fn of listeners)fn(null,null,[],value)
-    return true
+    for(const fn of listeners)fn()
+  }
+  plugin.store.listeners.add(layoutChanged)
+  plugin.prefs.organize={
+    capture(){
+      return {origin:token(),base:layout.snapshot()}
+    },
+    async apply(limit,{origin,base},live){
+      if(!live()||!available(origin)||!orderReady()||ui.occupied()||look.occupied())
+        throw Error('当前只读或忙碌，请稍后再整理')
+      organizing=true
+      ++menuEpoch
+      moves.invalidate()
+      try{return await actions.arrange(limit,base,origin,live)}
+      finally{organizing=false;refreshAfterWrite()}
+    }
   }
   plugin.eventBus.on('open-menu-doctree',nativeMenu)
   return {
     treeMenu:typeof openDocTreeMenu==='function'?treeMenu:null,
-    bindWorkspace,pendingViews,shortcuts,confirmedKinds,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
+    bindWorkspace,pendingViews,shortcuts,isMarked:marker.isMarked,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
     modeMenu:popupMenu,
     notebookMenu(x,y){
       if(!available()||!orderReady()||ui.occupied()||look.occupied()){
@@ -6879,6 +7595,7 @@ function setupFolderActions(plugin,scope){
     },
     dispose(){
       active=false
+      plugin.store.listeners.delete(layoutChanged)
       notebook.dispose()
       look.dispose()
       painters.clear()
@@ -6899,7 +7616,7 @@ function attachDock(plugin,element){
   root.className='two-nav-panel live'
   root.setAttribute('aria-label','Two Navigator')
   element.replaceChildren(root)
-  const host=createHost(request,id=>openTab({app:plugin.app,doc:{id}}),null,()=>plugin.prefs.choices.depth,plugin.folderActions.bindWorkspace)
+  const host=createHost(request,(id,action)=>openTab({app:plugin.app,doc:action?{id,action}:{id}}),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
   const opener=serialOpener(host.openDocument,()=>{
     showMessage('打开文档失败，请刷新目录后重试。',4500,'error')
   })
@@ -6990,9 +7707,12 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,restored:locator.restored,
+        openCreated(id){
+          if(!disposed&&root.isConnected)opener.open(id,undefined,[Constants.CB_GET_CONTEXT,Constants.CB_GET_OPENNEW])
+        },
         open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
@@ -7020,7 +7740,7 @@ function attachDock(plugin,element){
   let passiveRefresh=false,finishing,awaitingTree=false
   const showStatus=()=>view?.sortStatus(awaitingTree?
     {pending:finishing?1:0,hierarchy:true,blocked:!finishing,undo:''}:folders.moves.status())
-  const prepare=(rows,signal)=>prepareDisplayRows(rows,view?.find,request,signal,folders.confirmedKinds)
+  const prepare=(rows,signal)=>{signal.throwIfAborted();return plugin.placements.project(rows.map(r=>({...r})))}
   const reads=latestReads(({rows,ticket,verified,change,focus,revision})=>{
     if(ticket&&!folders.moves.sameFailure(ticket))return
     if(rows===lastRows)return
@@ -7039,13 +7759,14 @@ function attachDock(plugin,element){
     if(!change)locator.sync()
   },error=>{
     console.warn('[siyuan-two-navigator]',error.message)
-    if(!view)startup('未能读取完整文档树。',true)
+    if(!view)startup('未能读取完整文档树。'+error.message,true)
     else showMessage('刷新失败，暂时保留上一次的目录。请点击侧栏底部刷新。',4500,'error')
   })
   async function refresh(indexOnly=false){
     if(disposed)return
     syncIcons()
     if(indexOnly!==true){
+      if(!plugin.store.ok('placements')||!plugin.store.ok('folder-marks')||!plugin.store.ok('settings')||!plugin.store.ok('settings-extra'))plugin.store.schedule()
       force=true
       // A change during readback invalidates even an already-read proof
       // awaiting folder attribute checks. Retain the block for the next read.
@@ -7076,23 +7797,11 @@ function attachDock(plugin,element){
     }
   }
   startup('正在读取思源文档树…')
-  function afterWrite(id,kind,confirmedIds=[],depth){
-    if(depth!==undefined){
-      reads.cancel()
-      pending=null
-      if(lastRows){
-        const selected=view?.currentItem?.()
-        render(projectPlacement(lastRows.map(r=>({...r})),depth))
-        if(selected&&view?.find(selected))view.reveal(selected,false,false,'created')
-      }
-    }
+  function afterWrite(id,kind,confirmedIds=[]){
     const instant=confirmedIds.length>0
     if(instant||id)reads.cancel()
     if(instant&&id&&lastRows){
-      // Paint the confirmed subset together. Failures and newly created
-      // documents must wait for a real tree read. Only the first ID leads.
-      const targets=new Set(confirmedIds)
-      const updated=lastRows.map(r=>targets.has(r.id)&&r.kind!=='book'?{...r,kind,placement:kind}:r)
+      const updated=plugin.placements.project(lastRows.map(r=>({...r})))
       render(updated)
     }
     if(id){
@@ -7103,6 +7812,10 @@ function attachDock(plugin,element){
     refresh()
   }
   folders.listeners.add(afterWrite)
+  function marksChanged(group){
+    if(group==='folder-marks'&&!disposed)view?.paintMarks()
+  }
+  plugin.store.listeners.add(marksChanged)
   function sorted(rows,status,previous,change){
     if(disposed)return
     if(change?.phase==='recovered'&&change.root!==root){
@@ -7185,6 +7898,7 @@ function attachDock(plugin,element){
     unbind()
     folders.pendingViews.delete(root)
     folders.listeners.delete(afterWrite)
+    plugin.store.listeners.delete(marksChanged)
     folders.sortListeners.delete(sorted)
     observer.disconnect()
     folders.painters.delete(paintAppearance)
@@ -7209,12 +7923,13 @@ module.exports=class SiYuanNavigator extends Plugin{
       if(this.stopped)return
     }
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    const db=this.store=createClient(this,'0.1.33',warn)
-    const groups=['notebook-colors','document-colors','recent','settings','shortcuts','tree','width','scroll','tutorial']
+    const db=this.store=createClient(this,'0.1.34',warn)
+    const groups=['placements','folder-marks','notebook-colors','document-colors','recent','settings','settings-extra','shortcuts','tree','width','scroll','tutorial']
     const choices=workspaceChoices(window.siyuan,request,'siyuan-two-navigator',2,warn)
     await Promise.all([choices.load(),db.readAll(groups)])
     if(this.stopped){choices.dispose();return}
     choices.acceptDepth(db.get('settings').depth)
+    this.placements=createPlacementStore(db,request,message=>warn(escapeNavMessage(message)))
     this.prefs=createPreferences(scope,undefined,warn,false,choices,db)
     const armWelcome=()=>{
       this.welcomeOpen?.dispose()

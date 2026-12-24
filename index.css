@@ -35,6 +35,20 @@
  & .label{height:100%;min-width:0;flex:1;justify-content:flex-start;gap:10px;text-align:left}
  & small{margin-left:auto;font-size:12px;font-weight:400;background:color-mix(in srgb,var(--paper) 48%,transparent);min-width:21px;border-radius:5px;text-align:center;line-height:20px;color:var(--muted)}
  & .tree-icon{width:16px;height:16px;color:var(--muted)}
+ /* Keep the icon a direct child for native image fallbacks and Toolbox masks. */
+ &:is([data-folder-mode],.marking):not([data-mark-style=none]) [data-folder-mark]{
+   position:relative;
+   --mark-center:calc(var(--nav-size,16px) / 2);
+   &:has(> :is(.sy-emoji,.sy-image)){--mark-center:calc(var(--nav-size,18px) / 2)}
+   &[data-act=jump]{--mark-center:30px}
+   &::after{
+     content:"";position:absolute;pointer-events:none;left:var(--mark-center);top:calc(50% + 9px);
+     transform:translateX(-50%);width:11px;height:2px;border-radius:1px;background:#3478f6
+   }
+ }
+ &:is([data-folder-mode],.marking)[data-mark-style=dot] [data-folder-mark]::after{
+   top:50%;transform:translate(-50%,-50%);width:3px;height:3px;border-radius:50%
+ }
  & .nav .d0{font-weight:700;font-size:17px;height:26px;margin:2px 0;border-radius:9px}
  & .nav .d1{font-size:15px;font-weight:600}
  & .nav .row:not(.d0,.d1){font-size:14px}
@@ -141,7 +155,6 @@
 .two-nav-panel{
   & .nav .row:not(.d0){height:26px;margin:2px 0}
   & .row.picked{box-shadow:inset 0 0 0 1.5px var(--b3-theme-primary,currentColor);background:var(--selected)}
-  & footer [data-act=manage]{margin-left:0;flex:none}
   & footer [data-act=refresh]{flex:none}
 }
 .two-nav-dialog{
@@ -257,6 +270,14 @@
   & .np-depth{min-height:239px;padding:20px 0 12px}
   & .np-between,& .np-row{justify-content:space-between;gap:10px;font-weight:600}
   & .np-step,& select{width:132px;flex:none;border:1px solid var(--np-border);background:var(--np-bg);color:inherit;height:32px;border-radius:7px;box-shadow:0 1px 2px #29201606}
+  & .np-depth>.np-between{flex-wrap:wrap;gap:8px}
+  & .np-depth .np-step{margin-left:auto}
+  & [data-arrange],& .np-confirm-actions .primary{background:#3d7054;color:white;border-radius:7px;padding:6px 15px;min-height:32px}
+  & [data-arrange]:hover,& .np-confirm-actions .primary:hover{background:#325f46}
+  & .np-confirm{width:min(440px,90vw);background:var(--np-bg);color:var(--np-text);border-color:var(--np-border)}
+  & .np-confirm-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:18px}
+  & .np-confirm-actions button{padding:6px 15px;border:1px solid var(--np-border);border-radius:7px}
+  & .np-summary{white-space:pre-line;overflow-wrap:anywhere}
   & .np-step{font-size:14px}
   & .np-step button{width:35px;height:30px;color:var(--np-green)}
   & .np-step label{flex:1;min-width:0;justify-content:center;gap:3px;border-inline:1px solid var(--np-border);cursor:text}

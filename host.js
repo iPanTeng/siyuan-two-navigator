@@ -6,7 +6,13 @@ function matchesOldPath(hints,id,indexed,live,now){
   return !!live&&hint?.book===live.book&&hint.path===live.path&&
     hint.old.some(x=>x.path===indexed.path&&x.book===indexed.book&&x.expires>now)
 }
-function createHost(request,openById,history,getDepth=()=>0,onBooks){
+function createHost(request,openById,history,getDepth=()=>0,onBooks,layout){
+  function matches(row,attrs){
+    if(!layout)return matchesPlacement(row,attrs)
+    verifyFolderAttrs(attrs,row.id)
+    return layout.kindFor(row.id,row.path)===row.kind&&
+      (row.placement===undefined||layout.kindFor(row.id)===row.placement)
+  }
   const check=signal=>signal?.throwIfAborted()
   const validId=id=>typeof id==='string'&&/^[a-z0-9-]+$/.test(id)
   async function placementIndex(signal,scope){
@@ -36,20 +42,45 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     }
   }
 
-  async function children(notebook,parentID,signal,modes){
+  // A manual switch needs the real ancestor chain and the entire selected
+  // subtree. Pin each ancestor lookup to the native ordering revision.
+  async function branchSteps(notebook,id,signal){
+    const location=await request('/api/filetree/locateDocTreeItem',{notebook,id})
+    check(signal)
+    const steps=location?.steps
+    if(location?.box!==notebook||location.id!==id||!Array.isArray(steps)||steps.at(-1)?.id!==id)
+      throw Error('文档位置已变化，请刷新后重选')
+    const chain=new Map()
+    let parent='',path='/'
+    for(const step of steps){
+      if(!validId(step?.id)||step.parentID!==parent||step.path!==path||typeof step.revision!=='string'||!step.revision||
+         !Number.isSafeInteger(step.index)||!Number.isSafeInteger(step.total)||step.index<0||
+         step.index>=step.total||chain.has(step.id)||step.id===notebook||step.id===parent)
+        throw Error('无法核实文档父链，请刷新后重选')
+      chain.set(parent,step)
+      parent=step.id
+      path=(path==='/'?'':path.slice(0,-3))+'/'+parent+'.sy'
+    }
+    return chain
+  }
+
+  async function children(notebook,parentID,signal,modes,step){
     const files=[]
     let revision,total,sortMode
     do{
       check(signal)
-      const query={notebook,parentID,offset:files.length,limit:128}
-      if(revision)query.revision=revision
+      const query={notebook,parentID,offset:step?.index??files.length,limit:step?1:1024}
+      if(step||revision)query.revision=step?.revision??revision
       const page=await request('/api/filetree/listDocTreeRange',query)
       check(signal)
       if(!page || page.stale || page.box!==notebook || page.parentID!==parentID ||
-         page.offset!==files.length || !Number.isSafeInteger(page.total) || page.total<0 ||
+         page.offset!==query.offset || !Number.isSafeInteger(page.total) || page.total<0 ||
          (total!==undefined && (page.total!==total || page.revision!==revision || page.effectiveSortMode!==sortMode))){
         throw new Error('读取时目录发生变动，请刷新')
       }
+      if(step&&(page.path!==step.path||page.revision!==step.revision||page.total!==step.total||
+         page.files?.length!==1||page.files[0]?.id!==step.id))
+        throw Error('文档位置已变化，请刷新后重选')
       total=page.total
       sortMode=page.effectiveSortMode
       revision=page.revision
@@ -63,25 +94,29 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
           throw new Error('无法识别思源文档树字段')
         files.push({id:file.id,title:file.name||'未命名',icon:file.icon||'',nested:file.subFileCount>0,sortMode})
       }
-    }while(files.length<total)
+    }while(!step&&files.length<total)
     if(modes)modes[parentID||notebook]=sortMode
     return files
   }
 
-  async function readTree(bookId,signal,modes){
+  async function readTree(bookId,signal,modes,previewOnly=false,browse=false,branchId){
+    const origin=layout?.token()
     check(signal)
     const {notebooks}=await request('/api/notebook/lsNotebooks',{})
     check(signal)
     onBooks?.(notebooks)
     const books=notebooks.filter(b=>!b.closed&&(!bookId||b.id===bookId))
     if(!books.length)return []
-    const marked=await placementIndex(signal)
+    // Never initialize a notebook or render the dock from a partial read.
+    const chain=branchId&&bookId&&!browse&&layout?.ready(bookId)
+      ?await branchSteps(bookId,branchId,signal):null
+    const marked=layout?new Map():await placementIndex(signal)
     const groups=new Map(), seen=new Set(books.map(b=>b.id))
     const queue=books.map(b=>({notebook:b.id,parentID:''}))
     // Bound concurrency. Emit in native sibling order, independent of network timing.
     for(let i=0;i<queue.length;){
       const batch=queue.slice(i,i+4)
-      const lists=await Promise.all(batch.map(job=>children(job.notebook,job.parentID,signal,modes)))
+      const lists=await Promise.all(batch.map(job=>children(job.notebook,job.parentID,signal,modes,chain?.get(job.parentID))))
       batch.forEach(({notebook,parentID},j)=>{
         groups.set(parentID||notebook,lists[j])
         for(const file of lists[j]){
@@ -102,6 +137,11 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       }
     }
     for(const b of books)append(b.id,null,b.name,'book',undefined,b.icon||'')
+    if(chain){
+      if(!seen.has(branchId))throw Error('未能核实所选分支，请刷新后重选')
+      return layout.project(rows)
+    }
+    if(layout)return layout.prepare(rows,signal,origin,previewOnly,browse)
     // Verify only malformed index entries in the open scope. No bulk repair.
     const invalid=rows.filter(r=>r.placement==='invalid')
     for(let i=0;i<invalid.length;i+=4){
@@ -121,7 +161,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
   async function structureChanged(rows,signal){
     const books=new Set(rows.filter(r=>r.kind==='book').map(r=>r.id))
     const byId=new Map(rows.map(r=>[r.id,r]))
-    const marked=await placementIndex(signal)
+    const marked=layout?new Map():await placementIndex(signal)
     let cursor='',count=books.size
     for(;;){
       check(signal)
@@ -137,7 +177,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         const row=byId.get(doc.id)
         const parent=doc.path.split('/').at(-2)||doc.box
         if(!row||row.parentId!==parent||row.title!==(doc.content||'未命名')||
-           (marked.get(doc.id)??'auto')!==placementOf(row)||row.depthLimit!==getDepth())return true
+           (layout?layout.kindFor(doc.id,doc.path)!==row.kind:(marked.get(doc.id)??'auto')!==placementOf(row)||row.depthLimit!==getDepth()))return true
       }
     }
   }
@@ -176,7 +216,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         if(typeof info?.title!=='string'||info['custom-hidden']==='true'||(info.id&&info.id!==ids[j]))
           throw Error('上级目录已变化或隐藏，请刷新后重选')
         rows.push({id:ids[j],parentId:rows.at(-1).id,title:info.title||'未命名',
-          placement:readPlacement(verifyFolderAttrs(info,ids[j])),order:rows.length})
+          placement:layout?layout.kindFor(ids[j]):readPlacement(verifyFolderAttrs(info,ids[j])),order:rows.length})
       })
     }
     const seen=new Set([book,...ancestors])
@@ -206,7 +246,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       const marked=await placementIndex(signal,new Set(chunk.map(r=>r.id)))
       for(const row of chunk)row.placement=marked.get(row.id)??'auto'
     }
-    for(let i=start;i<rows.length;){
+    for(let i=start;!layout&&i<rows.length;){
       const batch=[]
       for(;i<rows.length&&batch.length<4;i+=128)batch.push(mark(rows.slice(i,i+128)))
       await Promise.all(batch)
@@ -215,7 +255,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     // The visible tree alone cannot prove that all sibling IDs are present.
     if(after)await checkIndexedScope(plan,guard)
     guard()
-    return projectPlacement(rows,getDepth())
+    return layout?layout.project(rows):projectPlacement(rows,getDepth())
   }
   // The visible document tree can omit hidden children. Cross-check the
   // affected sibling group, using IDs and paths from this notebook's index.
@@ -275,7 +315,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       guard()
       await Promise.all(plan.interval.slice(i,i+6).map(async ([id,kind,placement])=>{
         const attrs=await request('/api/attr/getBlockAttrs',{id})
-        if(!attrs||attrs['custom-hidden']==='true'||!matchesPlacement({id,kind,placement},attrs))
+        if(!attrs||attrs['custom-hidden']==='true'||!matches({id,kind,placement,path:'/'+[...sortAncestors(plan),id].join('/')+'.sy'},attrs))
           throw Error('同级文档标记已变化，请刷新后重选')
       }))
     }
@@ -288,7 +328,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
       if(where?.notebook!==plan.book||where.path!==row.path||!attrs||
         attrs['custom-hidden']==='true'||(attrs.id!==undefined&&attrs.id!==row.id)||
         (attrs.title&&attrs.title!==row.title)||
-        !matchesPlacement(row,attrs)){
+        !matches(row,attrs)){
         throw Error('文档的位置、标题或标记已变化，请刷新后重选')
       }
     }))
@@ -407,7 +447,7 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
         if(where?.notebook!==loc.book||where.path!==loc.path||!attrs||Array.isArray(attrs)||attrs['custom-hidden']==='true'||
           (lagged.has(id)&&(attrs.id!==id||attrs.title!==row.title))||
           (attrs.id&&attrs.id!==id)||(attrs.title&&attrs.title!==row.title)||
-          !matchesPlacement(row,attrs))throw Error('文档位置、名称或标记已改变')
+          !matches({...row,path:loc.path},attrs))throw Error('文档位置、名称或标记已改变')
         if(attrs.id===id&&attrs.title===row.title&&!Object.hasOwn(attrs,'custom-sy-subdoc-sort-mode'))
           inherits.add(id)
       }))
@@ -425,17 +465,17 @@ function createHost(request,openById,history,getDepth=()=>0,onBooks){
     guard()
     return {rows,modes,inherits}
   }
-  return {readChildren:children,readTree,readPins,readSortScope,readMoveScope,structureChanged,checkTargets,async openDocument(id){await openById(id)}}
+  return {readChildren:children,readTree,readPins,readSortScope,readMoveScope,structureChanged,checkTargets,async openDocument(id,action){await openById(id,action)}}
 }
 
 // Paragraph index notifications do not contain sibling order. After an
 // uncertain write only the real document tree can lift the write block.
 async function readNavigation(host,lastRows,force,blocked,signal){
   if(!force&&!blocked&&lastRows&&!await host.structureChanged(lastRows,signal))return lastRows
-  try{return await host.readTree(undefined,signal)}
+  try{return await host.readTree(undefined,signal,undefined,false,!blocked)}
   catch(error){
     if(signal.aborted||!error.message.includes('变动'))throw error
-    return host.readTree(undefined,signal)
+    return host.readTree(undefined,signal,undefined,false,!blocked)
   }
 }
 
@@ -486,9 +526,9 @@ function latestReads(update,onError){
 function serialOpener(openDocument,onError){
   let next,opening,busy=false,stopped=false
   return {
-    async open(id,afterOpen){
+    async open(id,afterOpen,action){
       if(stopped)return
-      next={id,afterOpen}
+      next={id,afterOpen,action}
       if(busy)return
       busy=true
       try{
@@ -497,7 +537,7 @@ function serialOpener(openDocument,onError){
           opening=request.id
           next=null
           try{
-            await openDocument(opening)
+            await openDocument(opening,request.action)
             if(!stopped&&!next)request.afterOpen?.()
           }
           catch(error){if(!stopped&&!next)onError(error)}
