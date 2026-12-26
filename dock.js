@@ -16,7 +16,8 @@ const {describeTarget,createFolderService,instantMarker}=require('./folders')
 const {appearanceStore}=require('./appearance')
 const {mount}=require('./view')
 const {watchRemovalConfirmation,treeMenuItems,showTreeMenu,navigatorMenuLabel,navigatorSymbol,addNavigatorMenu}=require('./native-menu')
-const {Plugin,Menu,Dialog,Constants,fetchSyncPost,openTab,openDocTreeMenu,showMessage,getActiveEditor,confirm:nativeConfirm}=require('siyuan')
+const {nativeActions,createNativeLocate}=require('./native-actions')
+const {getModelByDockType,getAllModels,getAllEditor,getAllTabs,openEmoji,Plugin,Menu,Dialog,Constants,fetchSyncPost,openTab,openDocTreeMenu,showMessage,getActiveEditor,confirm:nativeConfirm}=require('siyuan')
 
 async function request(url,body){
   const response=await fetchSyncPost(url,body,undefined,false)
@@ -28,6 +29,8 @@ async function request(url,body){
   return response.data
 }
 
+// Share SiYuan's setting. Never submit a snapshot of the rest of fileTree.
+
 function setupFolderActions(plugin,scope){
   let active=true,delayed,organizing=false
   const pendingViews=new Set()
@@ -35,10 +38,11 @@ function setupFolderActions(plugin,scope){
   let menuEpoch=0
   const token=plugin.store.token
   const editable=origin=>active&&plugin.store.editable(origin)
+  let native
   const notebook=notebookAction({Dialog,request,token,maxTitle:Constants?.SIZE_TITLE,
-    canWrite:origin=>!organizing&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
+    canWrite:origin=>!organizing&&!native?.busy()&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
     refresh:books=>{bindWorkspace(books);refreshAfterWrite()},notify:text=>showMessage(text,4200)})
-  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing
+  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing&&!native?.busy()
   const layout=plugin.placements
   const history=createMoveHistory()
   const host=createHost(request,null,history,undefined,bindWorkspace,layout)
@@ -64,9 +68,9 @@ function setupFolderActions(plugin,scope){
   function refreshAfterWrite(id,kind,confirmedIds=[]){
     if(!active)return
     for(const fn of listeners)fn(id,kind,confirmedIds)
-    // A verified placement has no pending native attribute write. Keep the
-    // immediate refresh, and leave any earlier creation's delayed read intact.
-    if(confirmedIds.length)return
+    // Neither verified operation needs a delayed tree read. Do not cancel
+    // one that belongs to an earlier creation.
+    if(confirmedIds.length||kind==='pins')return
     clearTimeout(delayed)
     delayed=setTimeout(()=>listeners.forEach(fn=>fn()),1600)
   }
@@ -89,6 +93,11 @@ function setupFolderActions(plugin,scope){
     painters.forEach(fn=>fn(external))
     if(!external)refreshAfterWrite()
   },request)
+  native=nativeActions({editors:getAllEditor,tabs:getAllTabs,children:host.readChildren,confirm:ui.confirmMove,
+    model:getModelByDockType,models:getAllModels,emoji:openEmoji,request,token,
+    ready:origin=>!organizing&&editable(origin)&&!notebook.occupied()&&!marker.busy()&&orderReady()&&!ui.occupied()&&!look.occupied(),
+    notify:msg=>{if(active)showMessage(escapeNavMessage(msg),4000)},refresh:refreshAfterWrite,
+    refreshPins:()=>refreshAfterWrite(undefined,'pins'),create:notebook.open})
   // A browser may start with no workspace path and no notebooks, even
   // closed ones. Bind once, to the same full list used on the next start.
   function bindWorkspace(books){
@@ -187,12 +196,13 @@ function setupFolderActions(plugin,scope){
   return {
     treeMenu:typeof openDocTreeMenu==='function'?treeMenu:null,
     bindWorkspace,pendingViews,shortcuts,isMarked:marker.isMarked,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
-    modeMenu:popupMenu,
+    modeMenu:popupMenu,native,
     notebookMenu(x,y){
       if(!available()||!orderReady()||ui.occupied()||look.occupied()){
         showMessage('当前只读或正在处理其他操作，无法新建笔记本。')
         return
       }
+      if(native.panel(x,y))return
       popupMenu([{icon:'iconNewNoteBook',label:'新建笔记本',click:notebook.open}],x,y)
     },
     menu(items,x,y){
@@ -222,7 +232,12 @@ function attachDock(plugin,element){
   root.className='two-nav-panel live'
   root.setAttribute('aria-label','Two Navigator')
   element.replaceChildren(root)
-  const host=createHost(request,(id,action)=>openTab({app:plugin.app,doc:action?{id,action}:{id}}),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
+  // Each queued open carries either SiYuan's new-document actions or a one-off tab gesture.
+  const host=createHost(request,(id,action)=>openTab({
+    app:plugin.app,doc:Array.isArray(action)?{id,action}:{id},
+    ...(action==='keep'?{removeCurrentTab:false}:
+      action==='right'||action==='bottom'?{position:action}:{})
+  }),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
   const opener=serialOpener(host.openDocument,()=>{
     showMessage('打开文档失败，请刷新目录后重试。',4500,'error')
   })
@@ -233,7 +248,8 @@ function attachDock(plugin,element){
     focusRoot:element.ownerDocument,
     editor:getActiveEditor,
     ready:()=>visible&&!!view&&!disposed,
-    enabled:()=>plugin.prefs.options.auto&&!folders.moves.status().pending,
+    enabled:()=>!folders.moves.status().pending,
+    followOpenedFile:()=>plugin.prefs.options.auto,
     reveal(id,auto){
       if(!view?.reveal(id,auto))return false
       pending=null
@@ -263,11 +279,13 @@ function attachDock(plugin,element){
   }
   // The host can change default icons without changing a single tree row.
   // Check the four scalar inputs only. No storage requests or sort invalidation.
-  let iconKey=iconSettings(window.siyuan),iconTimer
+  const displayKey=()=>JSON.stringify([iconSettings(window.siyuan),folders.native.config().fixedPinnedDocs,
+    folders.native.config().showLockedNotebooks])
+  let iconKey=displayKey(),iconTimer
   function syncIcons(){
     clearTimeout(iconTimer)
     if(disposed||!visible||!view)return
-    const next=iconSettings(window.siyuan)
+    const next=displayKey()
     if(next===iconKey)return
     if(folders.moves.status().pending||view.engaged?.()){
       iconTimer=setTimeout(syncIcons,350)
@@ -313,13 +331,13 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,native:folders.native,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,restored:locator.restored,
         openCreated(id){
           if(!disposed&&root.isConnected)opener.open(id,undefined,[Constants.CB_GET_CONTEXT,Constants.CB_GET_OPENNEW])
         },
-        open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
+        open(id,afterOpen,mode){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen,mode)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
       folders.painters.add(paintAppearance)
@@ -338,8 +356,22 @@ function attachDock(plugin,element){
     console.warn('[siyuan-two-navigator] 置顶读取失败',error.message)
     view?.pins(null)
   })
-  function refreshPins(){
-    if(visible&&view&&!disposed)pinReads.run(host.readPins)
+  function refreshPins(verified=false){
+    if(!visible||!view||disposed)return
+    unbind.readingPins(verified===true)
+    if(verified!==true)return pinReads.run(host.readPins)
+    // A pinned notebook root is valid without a corresponding document row.
+    // A missing ordinary row can mean a concurrent structure change.
+    pinReads.run(async signal=>{
+      try{
+        const items=await host.readPins(signal)
+        if(!signal.aborted&&items.some(p=>!p.rootDoc&&!view.find(p.id)))refresh()
+        return items
+      }catch(error){
+        if(!signal.aborted)refresh()
+        throw error
+      }
+    })
   }
   // Each dock may refresh after another dock has already released the shared
   // write block. Keep the local view passive until its own read completes.
@@ -353,6 +385,7 @@ function attachDock(plugin,element){
     const own=change&&change.root===root&&visible&&revision===view?.navigationRevision()
     const restoreFocus=own&&focus===root.ownerDocument.activeElement&&root.contains(focus)
     render(rows,change?!own:passiveRefresh||!!ticket)
+    view?.drawClosed?.()
     awaitingTree=false
     showStatus()
     if(own)view?.followMove(change.plan,restoreFocus)
@@ -404,6 +437,7 @@ function attachDock(plugin,element){
   }
   startup('正在读取思源文档树…')
   function afterWrite(id,kind,confirmedIds=[]){
+    if(kind==='pins'&&visible&&view&&lastRows&&!folders.moves.recoveryTicket())return refreshPins(true)
     const instant=confirmedIds.length>0
     if(instant||id)reads.cancel()
     if(instant&&id&&lastRows){
@@ -478,7 +512,7 @@ function attachDock(plugin,element){
   }
   folders.sortListeners.add(sorted)
   const unbind=bindChanges(plugin.eventBus,refresh,folders.moves.covers,{
-    refreshPins,doc:root.ownerDocument,menu:()=>window.siyuan.menus?.menu?.element,
+    refreshPins,pinSocket:folders.native.pinSocket,doc:root.ownerDocument,menu:()=>window.siyuan.menus?.menu?.element,
     find:id=>view?.find(id),dynamicBook:id=>dynamicBooks.has(id),followNative:plugin.prefs.followNative
   })
   const observer=new ResizeObserver(()=>{
@@ -529,14 +563,14 @@ module.exports=class SiYuanNavigator extends Plugin{
       if(this.stopped)return
     }
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    const db=this.store=createClient(this,'0.1.34',warn)
+    const db=this.store=createClient(this,'0.1.36',warn)
     const groups=['placements','folder-marks','notebook-colors','document-colors','recent','settings','settings-extra','shortcuts','tree','width','scroll','tutorial']
     const choices=workspaceChoices(window.siyuan,request,'siyuan-two-navigator',2,warn)
     await Promise.all([choices.load(),db.readAll(groups)])
     if(this.stopped){choices.dispose();return}
     choices.acceptDepth(db.get('settings').depth)
     this.placements=createPlacementStore(db,request,message=>warn(escapeNavMessage(message)))
-    this.prefs=createPreferences(scope,undefined,warn,false,choices,db)
+    this.prefs=createPreferences(scope,undefined,warn,false,choices,db,createNativeLocate(request,db))
     const armWelcome=()=>{
       this.welcomeOpen?.dispose()
       this.welcomeOpen=this.welcome.wanted()

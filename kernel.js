@@ -266,5 +266,5 @@ function start(host,version){
 }
 
 if(siyuan.plugin.name!=="siyuan-two-navigator")throw Error('插件身份不符')
-start(siyuan,"0.1.34")
+start(siyuan,"0.1.36")
 })()

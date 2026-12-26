@@ -36,7 +36,7 @@ function settingsHTML({choices,preview,db},sort){
       <small>按标题排序只影响双栏显示。搜索或按标题排序时，无法拖动笔记。</small>
     </label>
     ${option('nested','搜索包含下级笔记','搜索当前目录及下级笔记的标题，不跨文件夹。')}
-    ${preview?'':option('auto','自动定位当前笔记','切换笔记时，双栏导航会自动定位到这篇笔记。')}`])
+    ${preview?'':option('auto','自动定位当前笔记','与思源「文档 → 自动定位当前文档」共用开关。关闭后仍可手动定位。')}`])
   if(!preview)pages.push(['paint','外观与操作',`<h3>外观与操作</h3>
     <label class="np-sort">
       <span class="np-between">文件夹标记样式<select name="markStyle" aria-label="文件夹标记样式">

@@ -710,3 +710,36 @@ html[data-theme-mode="dark"] .two-nav-panel.live[data-purple-selection] {
 }
 .two-nav-panel:is([data-nav-more],[data-nav-add]){--nav-tools:21px}
 .two-nav-panel[data-nav-more][data-nav-add]{--nav-tools:42px}
+
+/* Keep the drop target out of the scroll flow so starting a drag cannot
+   shift any of the established sorting zones. */
+.two-nav-panel.live{
+  & .closed-books, & .closed-book{margin-block:4px;color:var(--muted)}
+  & .closed-books summary{padding:6px 8px;cursor:pointer}
+  & button.closed-book{display:block;width:100%;padding:5px 10px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & .closed-book:hover, & .closed-books summary:hover, & [data-act="pin-layout"]:hover{background:var(--hover);color:var(--text)}
+  & .pin-bar{display:flex;align-items:center}
+  & .pin-bar .fixed-heading{flex:1;min-width:0}
+  & [data-act="pin-layout"]{width:26px;height:26px;color:var(--muted)}
+  & [data-act="pin-layout"] svg{width:15px;height:15px}
+  & .pinned-sticky{position:sticky;top:0;z-index:2;background:var(--page);max-height:44%;overflow:auto;overscroll-behavior:contain}
+  & .list header{position:relative}
+  & .pin-empty{display:none}
+  &.can-pin .pin-empty{display:grid;place-items:center;position:absolute;inset:2px;z-index:3;background:var(--page);color:var(--muted);border:1px dashed var(--rule);border-radius:6px}
+  & .pin-empty[data-drop], & .pin-bar[data-drop]{outline:2px solid var(--b3-theme-primary);outline-offset:-2px}
+  & .fixed-row[data-drop=before]{box-shadow:inset 0 2px var(--b3-theme-primary)}
+  & .fixed-row[data-drop=after]{box-shadow:inset 0 -2px var(--b3-theme-primary)}
+}
+
+/* Inbound SiYuan drags must not reuse the pointer sort session. */
+.two-nav-panel.live .level[data-incoming=inside] > .row{
+  outline:2px solid var(--b3-theme-primary);outline-offset:-2px;
+  background:color-mix(in srgb,var(--b3-theme-primary) 14%,transparent)
+}
+.two-nav-panel.live .level[data-incoming=before]::after,
+.two-nav-panel.live .level[data-incoming=after]::after{
+  content:"";position:absolute;inset-inline:4px;height:3px;pointer-events:none;
+  border-radius:2px;background:var(--b3-theme-primary);z-index:1
+}
+.two-nav-panel.live .level[data-incoming=before]::after{top:0}
+.two-nav-panel.live .level[data-incoming=after]::after{bottom:0}

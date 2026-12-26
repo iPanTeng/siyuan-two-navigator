@@ -61,10 +61,15 @@ function planHierarchy(index,intent){
     step.ids.push(k)
     return true
   }
-  if(type==='drop'){
+  if(type==='drop'||type==='tab'){
+    // A native tab identifies a single real document, regardless of which
+    // pane currently projects it. Keep the pointer rules unchanged.
+    const tab=type==='tab'
+    if(tab&&ids.length!==1)return deny('只能移动来源页签所指的文档')
     const target=index.byId.get(targetId)
     if(!['before','after','inside'].includes(position)||!target||
-       target.kind!==row.kind&&!(row.kind==='note'&&target.kind==='folder'&&position==='inside'))
+       target.kind==='book'&&position!=='inside'||
+       !tab&&target.kind!==row.kind&&!(position==='inside'&&(target.kind==='book'||row.kind==='note'&&target.kind==='folder')))
       return deny('请拖到同栏条目或文件夹中间')
     for(const k of roots)if(!add(k,targetId,position))return deny('位置未改变，或不能移入自身及后代')
   }else if(row.kind==='note'&&(type==='indent'||type==='outdent')){

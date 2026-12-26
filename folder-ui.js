@@ -385,17 +385,17 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
     })
   }
-  function confirmMove({type,text,count,keep}){
+  function confirmMove({type,text,count,keep,conversionTitle}){
     if(disposed||busy||dialog||sortPrompt||!canWrite())return null
     if(type==='sort')return confirmSort(keep)
     if(type!=='cross')return null
     return new Promise(resolve=>{
-      const {body,bar,cancel}=panel('跨笔记本移动 '+count+' 项')
+      const {body,bar,cancel}=panel(conversionTitle||'跨笔记本移动 '+count+' 项')
       answer=resolve
       const choose=value=>{answer=null;dismiss();resolve(value)}
       el('p',body,text).style.whiteSpace='pre-wrap'
-      el('p',body,'子文档会一起移动，取消将保留全部原位置。')
-      button(bar,'确认移动',()=>choose('ok'),'primary')
+      el('p',body,conversionTitle?'转换会改变来源正文，取消将保留原内容。':'子文档会一起移动，取消将保留全部原位置。')
+      button(bar,conversionTitle?'确认转换':'确认移动',()=>choose('ok'),'primary')
       cancel.focus()
     })
   }
@@ -426,6 +426,6 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     el('small',body,'文档 ID　'+plan.id)
     cancel.textContent='关闭'
   }
-  return {commands,run,move,undo,moveError,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
+  return {commands,run,move,undo,moveError,confirmMove,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
 }
 module.exports={rowCreationLabel,shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}

@@ -973,10 +973,15 @@ function planHierarchy(index,intent){
     step.ids.push(k)
     return true
   }
-  if(type==='drop'){
+  if(type==='drop'||type==='tab'){
+    // A native tab identifies a single real document, regardless of which
+    // pane currently projects it. Keep the pointer rules unchanged.
+    const tab=type==='tab'
+    if(tab&&ids.length!==1)return deny('只能移动来源页签所指的文档')
     const target=index.byId.get(targetId)
     if(!['before','after','inside'].includes(position)||!target||
-       target.kind!==row.kind&&!(row.kind==='note'&&target.kind==='folder'&&position==='inside'))
+       target.kind==='book'&&position!=='inside'||
+       !tab&&target.kind!==row.kind&&!(position==='inside'&&(target.kind==='book'||row.kind==='note'&&target.kind==='folder')))
       return deny('请拖到同栏条目或文件夹中间')
     for(const k of roots)if(!add(k,targetId,position))return deny('位置未改变，或不能移入自身及后代')
   }else if(row.kind==='note'&&(type==='indent'||type==='outdent')){
@@ -2566,7 +2571,47 @@ function removalAudit(bus,request,report,watch,onReconciled){
     }
   }
 }
-function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,menu,find,followNative,dynamicBook}={}){
+// SiYuan 3.9.1 sends pin changes to its file tree, outside ws-main.
+// Only observe the host's socket. Read the authoritative list via getPinnedDocs.
+function watchFilePins(current,changed){
+  let socket,retry
+  function opened(){
+    if(socket===current())changed()
+  }
+  function message({data}){
+    if(typeof data!=='string'||!data.includes('pinnedDocsChanged')||socket!==current())return
+    let detail
+    try{detail=JSON.parse(data)}catch{return}
+    if(detail?.cmd==='pinnedDocsChanged')changed()
+  }
+  function detach(){
+    clearTimeout(retry)
+    socket?.removeEventListener('message',message)
+    socket?.removeEventListener('open',opened)
+    socket?.removeEventListener('close',closed)
+    socket=undefined
+  }
+  function closed(){
+    detach()
+    // The file tree reconnects independently of ws-main.
+    retry=setTimeout(sync,1000)
+  }
+  function sync(reading=false){
+    const next=current()
+    if(next===socket)return
+    detach()
+    if(typeof next?.addEventListener!=='function'||typeof next.removeEventListener!=='function')return
+    if(next.readyState>1){retry=setTimeout(sync,1000);return}
+    socket=next
+    socket.addEventListener('message',message)
+    socket.addEventListener('open',opened)
+    socket.addEventListener('close',closed)
+    if(!reading&&socket.readyState===1)changed()
+  }
+  sync(true)
+  return {sync,detach}
+}
+function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,pinSocket,doc,menu,find,followNative,dynamicBook}={}){
   const changes=new Set(['create','createdailynote','heading2doc','li2doc','notebookIconChanged','boxDocFeatureChanged','rename','removeDoc','removeDocs','moveDoc','moveDocs',
     'move','reloadFiletree','createnotebook','renamenotebook','reloadNotebookInfo','mount','closeBox',
     'removeBox','syncMergeResult','filetreeSortChanged','docSortModeChanged','notebookSortChanged','docsImported'])
@@ -2581,13 +2626,15 @@ function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,
     timer=setTimeout(()=>{fast=false;timer=undefined;refresh()},now?24:400)
   }
   const onChange=()=>schedule()
+  const pinChanged=()=>{
+    clearTimeout(pinTimer)
+    pinTimer=setTimeout(refreshPins,60)
+  }
+  const pins=pinSocket&&watchFilePins(pinSocket,pinChanged)
   function ws({detail}){
+    if(detail?.cmd==='backgroundtask'||detail?.cmd==='reloadFiletree')pins?.sync()
     if(detail?.cmd==='filetreeSortChanged'&&coveredSort(detail.data))return
-    if(detail?.cmd==='pinnedDocsChanged'){
-      clearTimeout(pinTimer)
-      pinTimer=setTimeout(refreshPins,60)
-      return
-    }
+    if(detail?.cmd==='pinnedDocsChanged')return pinChanged()
     if(changes.has(detail?.cmd)||treeMetadataChanged(detail||{},find,dynamicBook))schedule(urgent.has(detail?.cmd))
     else if(detail?.cmd==='databaseIndexCommit'&&!timer){
       clearTimeout(indexTimer)
@@ -2620,10 +2667,23 @@ function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,
   doc?.addEventListener('click',menuClick,true)
   const listeners=[['ws-main',ws],['opened-notebook',onChange],['closed-notebook',onChange],['sync-end',onChange]]
   listeners.forEach(([key,fn])=>bus.on(key,fn))
-  return ()=>{doc?.removeEventListener('click',menuClick,true);clearTimeout(timer);clearTimeout(indexTimer);clearTimeout(sortTimer);clearTimeout(pinTimer);clearTimeout(pinLate);listeners.forEach(([key,fn])=>bus.off(key,fn))}
+  const stop=()=>{
+    pins?.detach()
+    doc?.removeEventListener('click',menuClick,true)
+    clearTimeout(timer);clearTimeout(indexTimer);clearTimeout(sortTimer);clearTimeout(pinTimer);clearTimeout(pinLate)
+    listeners.forEach(([key,fn])=>bus.off(key,fn))
+  }
+  // An immediate verified read covers prior notifications, not subsequent ones.
+  // Keep the menu's late read in case its write hasn't finished yet.
+  stop.readingPins=verified=>{
+    if(verified)clearTimeout(pinTimer)
+    pins?.sync(true)
+  }
+  return stop
 }
 // Editor events can belong to a background tab. Treat them as signals only.
 function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
+  followOpenedFile=()=>true,
   frame=requestAnimationFrame,cancel=cancelAnimationFrame}){
   let stopped=false,ticket=null,last,ignore,waitingForEditor
   // The dock can hold focus. SiYuan's non-strict lookup then resolves the
@@ -2674,6 +2734,9 @@ function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
       const echo=ignore
       ignore=null
       if(id===echo?.id&&Date.now()<echo.until){last=id;return}
+      // Remember switches while following is off, so switching back after
+      // re-enabling it isn't mistaken for a repeat focus on the same note.
+      if(!followOpenedFile()){last=id;return}
       // If the tree is still catching up, retry only on the next host signal.
       if(reveal(id,true))last=id
     })
@@ -3489,17 +3552,17 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
       }
     })
   }
-  function confirmMove({type,text,count,keep}){
+  function confirmMove({type,text,count,keep,conversionTitle}){
     if(disposed||busy||dialog||sortPrompt||!canWrite())return null
     if(type==='sort')return confirmSort(keep)
     if(type!=='cross')return null
     return new Promise(resolve=>{
-      const {body,bar,cancel}=panel('跨笔记本移动 '+count+' 项')
+      const {body,bar,cancel}=panel(conversionTitle||'跨笔记本移动 '+count+' 项')
       answer=resolve
       const choose=value=>{answer=null;dismiss();resolve(value)}
       el('p',body,text).style.whiteSpace='pre-wrap'
-      el('p',body,'子文档会一起移动，取消将保留全部原位置。')
-      button(bar,'确认移动',()=>choose('ok'),'primary')
+      el('p',body,conversionTitle?'转换会改变来源正文，取消将保留原内容。':'子文档会一起移动，取消将保留全部原位置。')
+      button(bar,conversionTitle?'确认转换':'确认移动',()=>choose('ok'),'primary')
       cancel.focus()
     })
   }
@@ -3530,7 +3593,7 @@ function folderUI({service,moves,load,refresh,notify,canWrite,token,nativeConfir
     el('small',body,'文档 ID　'+plan.id)
     cancel.textContent='关闭'
   }
-  return {commands,run,move,undo,moveError,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
+  return {commands,run,move,undo,moveError,confirmMove,occupied:()=>checking||busy||!!dialog||!!sortPrompt,dispose(){disposed=true;controller?.abort();dismiss()}}
 }
 module.exports={rowCreationLabel,shouldSkipPlacement,escapeNavMessage,folderUI,verifiedFolderIds}
 
@@ -3577,7 +3640,7 @@ function settingsHTML({choices,preview,db},sort){
       <small>按标题排序只影响双栏显示。搜索或按标题排序时，无法拖动笔记。</small>
     </label>
     ${option('nested','搜索包含下级笔记','搜索当前目录及下级笔记的标题，不跨文件夹。')}
-    ${preview?'':option('auto','自动定位当前笔记','切换笔记时，双栏导航会自动定位到这篇笔记。')}`])
+    ${preview?'':option('auto','自动定位当前笔记','与思源「文档 → 自动定位当前文档」共用开关。关闭后仍可手动定位。')}`])
   if(!preview)pages.push(['paint','外观与操作',`<h3>外观与操作</h3>
     <label class="np-sort">
       <span class="np-between">文件夹标记样式<select name="markStyle" aria-label="文件夹标记样式">
@@ -3709,7 +3772,7 @@ function layoutScope(path,books){
   const first=(books||[]).map(b=>b.id).filter(id=>/^\d{14}-[a-z0-9]{7}$/.test(id)).sort()[0]
   return first?'book-'+first:null
 }
-function createPreferences(workspace,io,notify,preview=false,choices,db){
+function createPreferences(workspace,io,notify,preview=false,choices,db,nativeLocate){
   // Only the standalone preview and explicitly injected adapters use a key.
   const keyFor=workspace=>preview?'two-nav-horizontal-v3':io&&'layout/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
@@ -3728,7 +3791,13 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     if(saved)raw=JSON.parse(saved)
     else if(preview)raw={layout:JSON.parse(io.getItem('two-nav-horizontal-v2')||'{}')}
   }catch{}
-  const initialOptions=optionsFor(raw?.options)
+  function currentOptions(value){
+    const options=optionsFor(value)
+    // A legacy local value is only a fallback on hosts without the native field.
+    if(!nativeLocate)return options
+    return {...options,get auto(){return nativeLocate.read()??options.auto}}
+  }
+  const initialOptions=currentOptions(raw?.options)
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
   const listeners=new Set()
   const store={
@@ -3802,7 +3871,19 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       const sort=box.querySelector('select[name=sort]')??box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
       const markStyle=box.querySelector('select[name=markStyle]')
       const replay=checks.find(input=>input.name==='replayWelcome')
-      const inputs=checks.filter(input=>input!==replay)
+      const auto=nativeLocate&&checks.find(input=>input.name==='auto')
+      const inputs=checks.filter(input=>input!==replay&&input!==auto)
+      const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
+      let openedAuto
+      function refreshAuto(){
+        if(!auto||dialog!==box||save.disabled)return
+        if(typeof openedAuto==='boolean'&&auto.checked!==openedAuto)return
+        openedAuto=nativeLocate.read()
+        auto.disabled=typeof openedAuto!=='boolean'
+        auto.checked=openedAuto===true
+      }
+      refreshAuto()
+      if(auto)window.addEventListener('focus',refreshAuto)
       if(depth)depth.value=String(choices.depth)
       const view=bindSettings(box,depth)
       let resetDensity=false
@@ -3812,7 +3893,6 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         for(const input of inputs)input.checked=opts[input.name]
       }
       fill(store.options)
-      const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
       // This one-shot action belongs to this workspace, never to settings.json.
       let prior=db?.get('tutorial'),proposal
       if(replay)replay.checked=!!prior.request
@@ -3824,7 +3904,11 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         }
       }
       if(replay)db.listeners.add(refreshReplay)
-      const detach=()=>{if(replay)db.listeners.delete(refreshReplay)}
+      const detach=()=>{
+        if(replay)db.listeners.delete(refreshReplay)
+        if(auto)window.removeEventListener('focus',refreshAuto)
+      }
+      box.onclose=()=>{detach();box.remove()}
       async function saveReplay(){
         // An earlier timed-out request may have reached disk while the user
         // unchecked the box. Cancel only our own request in that case.
@@ -3844,6 +3928,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       reset.onclick=()=>{
         resetDensity=true
         fill(optionsFor())
+        if(auto){auto.checked=openedAuto===true;refreshAuto()}
         if(depth){depth.value=String(choices.defaultDepth);depth.oninput()}
         if(replay)replay.checked=false
       }
@@ -3857,17 +3942,30 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       }
       box.oncancel=event=>{if(save.disabled)event.preventDefault()}
       const controls=[...view.buttons,...checks,depth,sort,markStyle,save,reset,cancel].filter(Boolean)
-      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open)
+      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open,refreshAuto)
       save.onclick=async()=>{
         if(save.disabled||dialog!==box)return
+        // Other settings may finish saving after a disconnect or switch.
+        const autoOrigin=auto?db.token():undefined
         const value={sort:sort?.value,markStyle:markStyle?.value??store.options.markStyle,density:resetDensity?'standard':store.options.density}
         for(const input of inputs)value[input.name]=input.checked
         for(const el of controls)el.disabled=true
         try{
           const ok=await store.apply(value,resetDensity?'reset':undefined,undefined,origin)
           if(ok===false||dialog!==box||!box.isConnected)return
+          if(replay)resetDensity=false
+          if(auto&&typeof openedAuto==='boolean'&&auto.checked!==openedAuto){
+            try{
+              await nativeLocate.save(auto.checked,autoOrigin)
+              openedAuto=auto.checked
+            }catch{
+              if(!closed&&dialog===box&&box.isConnected)
+                notify?.('思源自动定位未确认保存，请核对思源设置。其他已保存的选项不受影响。')
+              return
+            }
+            if(dialog!==box||!box.isConnected)return
+          }
           if(replay){
-            resetDensity=false
             if(!await saveReplay()||dialog!==box||!box.isConnected)return
             if(proposal&&replay.checked&&db.get('tutorial').request===proposal.request&&store.onReplaySaved?.(box)){
               detach()
@@ -3879,6 +3977,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         }finally{
           if(dialog===box){
             for(const el of controls)el.disabled=false
+            refreshAuto()
             // Disabling the focused button can leave Esc outside the still-open dialog.
             if(box.open&&box.isConnected&&document.activeElement===document.body){
               cancel.focus({preventScroll:true})
@@ -3886,11 +3985,10 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
           }
         }
       }
-      box.onclose=()=>{detach();box.remove()}
       document.body.append(box)
       box.showModal()
     },
-    dispose(){choices?.dispose();dialog?.remove();listeners.clear()}
+    dispose(){choices?.dispose();dialog?.close();dialog?.remove();listeners.clear()}
   }
   const layoutKeys={tree:['dir','expanded'],width:['ratio','end','hidden'],scroll:['left','positions']}
   const memory={tree:'rememberTree',width:'rememberWidth',scroll:'rememberScroll'}
@@ -3961,6 +4059,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     const reset=intent==='reset',token=db.token?.()
     const normal={},extra={}
     for(const key of Object.keys(next)){
+      if(nativeLocate&&key==='auto')continue
       if(!reset&&next[key]===previous[key]&&key!==intent)continue
       const patch=extraKeys.includes(key)?extra:normal
       patch[key==='sort'?'displaySort':key]=next[key]
@@ -4012,7 +4111,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     const prev=store.options
     const settings=g==='settings'?values:db.get('settings')
     const extra=g==='settings-extra'?values:db.get('settings-extra')
-    store.options=optionsFor({...combined(settings,extra),sort:settings?.displaySort})
+    store.options=currentOptions({...combined(settings,extra),sort:settings?.displaySort})
     refreshing=true
     try{
       if(g==='settings'){
@@ -4036,7 +4135,7 @@ function sortOptions(){
 module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,createPreferences}
 
 // This action is independent of the general settings Save / Reset buttons.
-function bindOrganizer(box,depth,controls,organize,live){
+function bindOrganizer(box,depth,controls,organize,live,refreshAuto){
   const button=box.querySelector('[data-arrange]'),status=box.querySelector('.np-summary')
   const prompt=box.querySelector('.np-confirm'),rule=prompt.querySelector('[data-rule]')
   const back=prompt.querySelector('[data-back]'),confirm=prompt.querySelector('[data-confirm]')
@@ -4084,6 +4183,7 @@ function bindOrganizer(box,depth,controls,organize,live){
     finally{
       if(live()){
         for(const el of controls)el.disabled=false
+        refreshAuto()
         if(document.activeElement===document.body)button.focus({preventScroll:true})
       }
     }
@@ -5184,14 +5284,714 @@ module.exports={colorPatch,appearanceStore,saveAppearance,washColor,hexToHSV,hsv
 
 return module.exports
 })()
+// tree-drop.js
+modules["tree-drop.js"]=(()=>{
+const module={exports:{}}
+// Only native page tabs and editor gutters enter this listener. Navigator's
+// internal gestures remain pointer events, including drags returning from text.
+const {moveIndex}=modules["moves.js"]
+const {dropZone,planHierarchy}=modules["hierarchy.js"]
+const TAB='application/siyuan-document-tab',GUTTER='application/siyuan-gutter'
+const valid=id=>typeof id==='string'&&/^\d{14}-[0-9a-z]{7}$/.test(id)
+function incomingType(types,workspace){
+  const candidates=Array.from(types||[]).filter(t=>t===TAB||t.startsWith(GUTTER))
+  if(candidates.length!==1)return null
+  const mime=candidates[0]
+  if(mime===TAB)return {kind:'tab',mime}
+  const [type,,items,path]=mime.slice(GUTTER.length).split('\u200b')
+  const kind=type==='nodeheading'?'heading':type==='nodelistitem'?'list':null
+  if(!kind||path&&path!==workspace?.toLowerCase())return null
+  // The native tree converts the first dragged heading/list item, with
+  // its nested contents. Other selected nodes are not separate conversions.
+  const ids=items?.split(',')
+  if(!ids?.length||!ids.every(valid))return null
+  return {kind,id:ids[0],mime}
+}
+function permittedBooks(books,from,to){
+  const src=books?.find(b=>b.id===from),dst=books?.find(b=>b.id===to)
+  return !!src&&!!dst&&!src.closed&&!dst.closed&&(from===to||!src.encrypted&&!dst.encrypted)
+}
+function blockDestination(index,targetId,position){
+  const row=index.byId.get(targetId)
+  const {book,path}=index.location(row)
+  if(position==='inside')return {targetNoteBook:book,targetPath:path}
+  if(row.kind==='book'||!['before','after'].includes(position))throw Error('此处不能插入文档。')
+  const siblings=index.children(row.parentId)
+  const at=siblings.findIndex(item=>item.id===targetId)
+  if(at<0)throw Error('目标位置已变化。')
+  const previous=position==='before'?siblings[at-1]:row
+  return previous?{targetNoteBook:book,previousPath:index.location(previous).path}:
+    {targetNoteBook:book,targetPath:index.location(index.byId.get(row.parentId)).path,toTop:true}
+}
+async function convertBlock({request,children,books,check},source,index,targetId,position){
+  const row=index.byId.get(targetId),origin=index.byId.get(source.root)
+  const fail=()=>{throw Error('来源块或目标目录已变化，请刷新后核对。')}
+  if(!row||!origin||!valid(source.id)||!['heading','list'].includes(source.kind))fail()
+  const target=index.location(row),from=index.location(origin)
+  const body=blockDestination(index,targetId,position)
+  const verify=()=>{
+    check()
+    if(!source.current(true)||from.book!==source.book||!permittedBooks(books(),source.book,target.book))fail()
+  }
+  verify()
+  if(position!=='inside'){
+    // A projected neighbour may be several levels away. Check the actual
+    // sibling order just before resolving the native previousPath.
+    const siblings=await children(target.book,row.parentId===target.book?'':row.parentId,{throwIfAborted:verify})
+    const expected=index.children(row.parentId)
+    if(!Array.isArray(siblings)||siblings.length!==expected.length||
+      siblings.some((file,i)=>file.id!==expected[i].id||file.sortMode!==6))fail()
+    verify()
+  }
+  const [info,where]=await Promise.all([
+    request('/api/block/getBlockInfo',{id:source.id,notebook:source.book}),
+    row.kind==='book'?null:request('/api/filetree/getPathByID',{id:targetId})
+  ])
+  verify()
+  const path=origin.kind==='book'?'/'+origin.id+'.sy':from.path
+  if(!info||info.rootID!==source.root||info.box!==source.book||info.path!==path||info.publishAccessRequired||
+     row.kind!=='book'&&(where?.notebook!==target.book||where.path!==target.path))fail()
+  // Keep the editor and nested block handling with SiYuan. Never replay
+  // this request after a timeout or reconstruct text from the drag payload.
+  const heading=source.kind==='heading'
+  try{
+    if(heading)return await request('/api/filetree/heading2Doc',{...body,srcHeadingID:source.id})
+    return await request('/api/filetree/li2Doc',{...body,srcListItemID:source.id})
+  }catch(cause){
+    const kind=heading?'标题':'列表项'
+    throw Error('无法确认'+kind+'是否已转为文档。请先核对原文和目标目录，避免重复转换。',{cause})
+  }
+}
+function identifySource(win,api,type){
+  const el=win.siyuan.dragElement
+  if(!el?.isConnected)return null
+  if(type.kind==='tab'){
+    const id=el.dataset.dragDocumentId
+    if(!valid(id))return null
+    const tab=api.tabs?.().find(t=>t.headElement===el)
+    if(!tab)return null
+    const current=()=>{
+      if(!el.isConnected||!api.tabs().includes(tab))return false
+      const protyle=tab.model?.editor?.protyle
+      if(protyle)return protyle.block?.rootID===id
+      try{return JSON.parse(el.getAttribute('data-initdata'))?.rootId===id}catch{return false}
+    }
+    return {kind:'tab',id,el,tab,current}
+  }
+  if(!el.matches('.protyle-wysiwyg'))return null
+  const source=api.editors?.().find(e=>e?.protyle?.wysiwyg?.element===el)?.protyle
+  if(!source)return null
+  const root=source.block.rootID,book=source.notebookId
+  const node=el.querySelector('[data-node-id="'+type.id+'"]')
+  const expected=type.kind==='heading'?'NodeHeading':'NodeListItem'
+  if(!node||!valid(book)||!valid(root)||node.closest('.av,[data-type="NodeBlockQueryEmbed"]'))return null
+  const revision=()=>node.getAttribute('updated')??node.dataset.updated
+  const updated=revision(),text=node.textContent,parent=node.parentNode
+  const current=(final=false)=>!source.disabled&&source.block.rootID===root&&source.notebookId===book&&
+    source.wysiwyg.element===el&&el.isConnected&&el.contains(node)&&node.parentNode===parent&&
+    node.dataset.type===expected&&node.dataset.nodeId===type.id&&revision()===updated&&
+    (!final||node.textContent===text)
+  return {kind:type.kind,id:type.id,el,root,book,current}
+}
+function acceptPayload(dt,type,source){
+  try{
+    const raw=dt.getData(type.mime)
+    if(!raw)return false
+    if(type.kind==='tab'){
+      const data=JSON.parse(raw)
+      return data.rootId===source.id&&data.tabId===source.tab.id&&typeof data.title==='string'
+    }
+    // Direct list handles use raw editor HTML in 3.9.1. Its identity
+    // comes from the live editor above, never from parsing arbitrary HTML.
+    if(type.kind==='list'&&raw.trimStart().startsWith('<'))return true
+    const data=JSON.parse(raw)
+    return data.version===1&&data.rootID===source.root&&data.notebookID===source.book
+  }catch{return false}
+}
+function bindTreeDrop(root,{api,rows,eligible,submit,signal,notify}){
+  const doc=root.ownerDocument,win=doc.defaultView
+  let session,preview,hint,interrupted=false
+  function hide(){
+    preview?.level.removeAttribute('data-incoming')
+    preview=null
+    hint?.remove()
+    hint=null
+  }
+  function clear(){
+    hide()
+    session=null
+  }
+  function typeOf(e){
+    return incomingType(e.dataTransfer?.types,win.siyuan?.config?.system?.workspaceDir)
+  }
+  function start(e){
+    clear()
+    const type=typeOf(e)
+    if(!type||!win.siyuan?.dragElement)return
+    const source=identifySource(win,api,type)
+    if(source)session={source,type,snapshot:rows(),origin:api.token()}
+  }
+  function locate(e,type){
+    if(interrupted)return
+    if(!session)start(e)
+    if(!session)return
+    const {snapshot,source,origin}=session
+    if(type.mime!==session.type.mime||rows()!==snapshot||source.el!==win.siyuan.dragElement||
+      !source.current()||!api.ready(origin)||api.busy())return
+    const hit=doc.elementFromPoint(e.clientX,e.clientY)
+    const line=hit?.closest('.row')
+    if(!line||!root.contains(line)||line.closest('[hidden],[inert],.fixed-row'))return
+    const targetId=line.querySelector('.label')?.dataset.id
+    if(!eligible(targetId))return
+    const index=session.index??=moveIndex(snapshot)
+    const row=index.byId.get(targetId)
+    if(!row)return
+    const rect=line.getBoundingClientRect()
+    const position=row.kind==='book'||type.kind!=='tab'&&row.sortMode!==6?'inside':
+      dropZone(e.clientY-rect.top,rect.height)
+    const to=index.location(row)
+    let plan,fromBook=source.book
+    if(type.kind==='tab'){
+      const id=source.id
+      plan=planHierarchy(index,{type:'tab',id,ids:[id],targetId,position})
+      if(!plan.allowed)return
+      fromBook=index.location(index.byId.get(id)).book
+    }
+    if(!permittedBooks(win.siyuan.notebooks,fromBook,to.book))return
+    return {level:line.parentElement,targetId,position,plan,index,row,fromBook,toBook:to.book}
+  }
+  function over(e){
+    const type=typeOf(e)
+    if(!type)return
+    e.preventDefault()
+    e.stopPropagation()
+    const next=locate(e,type)
+    if(!next){e.dataTransfer.dropEffect='none';hide();return}
+    e.dataTransfer.dropEffect='move'
+    if(next.level!==preview?.level||next.position!==preview.position){
+      hide()
+      next.level.dataset.incoming=next.position
+      hint=doc.createElement('div')
+      hint.className='two-nav-drag-hint'
+      const what=type.kind==='tab'?'移动文档':type.kind==='heading'?'标题转为文档':'列表项转为文档'
+      hint.textContent=what+' · '+next.row.title+({before:' 之前',after:' 之后',inside:' 内'})[next.position]
+      doc.body.append(hint)
+    }
+    preview=next
+    hint.style.left=Math.max(0,Math.min(e.clientX+12,win.innerWidth-hint.offsetWidth-5))+'px'
+    hint.style.top=(e.clientY+42>win.innerHeight?e.clientY-40:e.clientY+14)+'px'
+  }
+  function drop(e){
+    const type=typeOf(e)
+    if(!type)return
+    e.preventDefault()
+    e.stopPropagation()
+    try{
+      const next=locate(e,type)
+      const saved=session
+      if(type.kind==='tab')saved?.source.tab?.restoreHeadElementOrder?.()
+      if(!next||!preview||next.level!==preview.level||next.position!==preview.position||
+        next.targetId!==preview.targetId||!acceptPayload(e.dataTransfer,type,saved.source)){
+        notify('未确认拖动来源或落点，未执行移动或转换。')
+        return
+      }
+      const {source,snapshot,origin}=saved
+      const {targetId,index,position,plan}=next
+      const current=()=>!signal.aborted&&rows()===snapshot&&eligible(targetId)&&source.current(true)&&
+        permittedBooks(win.siyuan.notebooks,next.fromBook,next.toBook)
+      clear()
+      if(plan)submit(plan,index,current)
+      else api.convert(source,index,targetId,position,current,origin)
+    }finally{clear()}
+  }
+  const options={capture:true,signal}
+  // By the time dragstart bubbles to window, SiYuan has populated the MIME
+  // types and set dragElement. The first dragover also handles late mounts.
+  win.addEventListener('dragstart',e=>{interrupted=false;start(e)},{signal})
+  win.addEventListener('dragend',clear,options)
+  win.addEventListener('blur',()=>{if(session){interrupted=true;clear()}},{signal})
+  win.addEventListener('drop',e=>{if(!root.contains(e.target))clear()},options)
+  root.addEventListener('dragenter',e=>{
+    if(typeOf(e)){e.preventDefault();e.stopPropagation()}
+  },options)
+  root.addEventListener('dragover',over,options)
+  root.addEventListener('dragleave',e=>{
+    if(!root.contains(e.relatedTarget))hide()
+  },options)
+  root.addEventListener('drop',drop,options)
+  signal.addEventListener('abort',clear,{once:true})
+}
+module.exports={bindTreeDrop,blockDestination,incomingType,acceptPayload,convertBlock,permittedBooks}
+
+return module.exports
+})()
+// native-actions.js
+modules["native-actions.js"]=(()=>{
+const module={exports:{}}
+const {convertBlock,permittedBooks}=modules["tree-drop.js"]
+const {moveIndex}=modules["moves.js"]
+// The regular title and selection handlers own every non-matching gesture.
+function openGesture(e,current){
+  if(e.button===1)return current?'keep':null
+  if(e.button||e.metaKey&&e.ctrlKey)return null
+  const primary=e.metaKey||e.ctrlKey
+  if(e.altKey&&!e.shiftKey)return primary?(current?'keep':null):'right'
+  return primary&&e.shiftKey&&!e.altKey?'bottom':null
+}
+function iconChoice(kind,mode,children){
+  if(kind==='book'||mode!==1)return 'change'
+  return children?'expand':'open'
+}
+function closedBooks(books,showLocked){
+  const locked=[],closed=[]
+  for(const b of books)if(b.closed)(b.encrypted&&showLocked?locked:closed).push(b)
+  return {locked,closed}
+}
+function createNativeLocate(request,db){
+  const read=()=>window.siyuan?.config?.fileTree?.alwaysSelectOpenedFile
+  async function save(value,origin){
+    function check(){
+      if(origin===undefined||!db.editable(origin))throw Error('会话已变化或当前不可写。')
+    }
+    check()
+    const current=read()
+    if(current===value)return
+    if(typeof current!=='boolean')throw Error('无法读取思源自动定位设置。')
+    await request('/api/setting/patch',{fileTree:{alwaysSelectOpenedFile:value}})
+    check()
+    const section=await request('/api/setting/getSection',{namespace:'fileTree'})
+    check()
+    const saved=section?.conf?.fileTree?.alwaysSelectOpenedFile
+    if(saved!==value)throw Error('未能确认思源自动定位设置。')
+    // The host notification may lag behind its reply in this window.
+    window.siyuan.config.fileTree.alwaysSelectOpenedFile=saved
+  }
+  return {read,save}
+}
+function nativeActions({model,models,editors,tabs,emoji,request,token,ready,notify,refresh,refreshPins,create,children,confirm}){
+  const config=()=>window.siyuan.config.fileTree||{}
+  const book=id=>window.siyuan.notebooks?.find(b=>b.id===id)
+  const valid=id=>typeof id==='string'&&/^\d{14}-[a-z0-9]{7}$/.test(id)
+  let writing=false
+  function guard(origin){
+    if(!ready(origin))throw Error('当前无法更改，请先核对工作空间和写入状态。')
+  }
+  async function write(origin,commit,onVerified=refresh){
+    if(writing)return notify('请等待上一次操作结束。')
+    writing=true
+    let update=refresh
+    try{
+      guard(origin)
+      await commit(()=>guard(origin))
+      update=onVerified
+    }catch(error){notify(error.message||'操作结果未确认，请先核对思源文档树。')}
+    finally{writing=false;update()}
+  }
+  function tree(){
+    try{return model?.('file')}catch{return null}
+  }
+  function publishEntry(file,menu){
+    // This command changes the file tree's editing mode. SiYuan's own row
+    // switch chooses the object and owns the dialog and any subsequent write.
+    const item=menu.element.querySelector('[data-id="publishAccess"]')
+    if(!item)return
+    const origin=token(),host=window.siyuan,element=file.element
+    const available=()=>host===window.siyuan&&host.config.publish?.enable===true&&
+      host.config.readonly===false&&!host.isPublish&&!writing&&ready(origin)&&
+      tree()===file&&!file.disposed&&file.element===element&&element?.isConnected
+    if(!available()){item.remove();return}
+    const editing=()=>element.classList.contains('file-tree__publish-access--active')
+    const wasEditing=editing()
+    item.addEventListener('click',event=>{
+      if(!available()||editing()!==wasEditing||!menu.element.contains(item)){
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        notify('发布状态或文档树已变化，请重新打开菜单。')
+        return
+      }
+      if(wasEditing)return
+      // The native click handler toggles the class and closes the shared
+      // menu. Reveal only its own dock, without selecting any document.
+      window.requestAnimationFrame(()=>{
+        if(!available()||!editing())return
+        const layout=host.layout
+        const dock=[layout?.leftDock,layout?.rightDock,layout?.bottomDock]
+          .find(d=>d?.data?.file===file)
+        if(dock?.panelVisible!==false&&file.scrollElement?.getClientRects().length)return
+        try{
+          if(dock?.toggleModel&&element.ownerDocument.querySelector('.dock__item[data-type="file"]')){
+            dock.toggleModel('file',true)
+            return
+          }
+        }catch{/* The host may have moved its dock. */}
+        notify('请打开思源原生文档树，在对应条目上设置发布访问权限。')
+      })
+    },true)
+  }
+  function panel(x,y){
+    // Reuse SiYuan's actual dialog callbacks, feature flags, sorting and ZIP input.
+    // Only touch this invocation's menu, never a subsequent global popup.
+    const file=tree(),menu=file?.initMoreMenu?.()
+    if(!menu){
+      notify('思源原生文档树菜单尚未加载，暂时只能新建普通笔记本。')
+      return false
+    }
+    const element=menu.element
+    publishEntry(file,menu)
+    // Do not turn a global sort edit into a Navigator display preference edit.
+    element.querySelector('[data-id="sort"]')?.setAttribute('data-two-nav-sort-owner','')
+    const button=element.querySelector('[data-id="newNotebook"]')
+    button?.addEventListener('click',e=>{
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      menu.remove()
+      create()
+    },true)
+    menu.popup({x,y})
+    return true
+  }
+  function openBook(id){
+    const b=book(id)
+    if(!valid(id)||!b?.closed||!ready())return notify('笔记本状态已变化或不可用，请刷新后核对。')
+    if(b.encrypted){
+      // SiYuan owns the unlock dialog and the key. Never handle credentials here.
+      const file=tree()
+      const selector='li[data-tree-key="notebook:'+id+'"]'
+      const row=file?.closeElement?.querySelector(selector)||file?.element?.querySelector(selector)
+      const hit=row?.querySelector('[data-type="open"],.b3-list-item__icon')||row
+      if(!hit)return notify('请在思源文档树中解锁该笔记本。')
+      hit.click()
+      return
+    }
+    return write(token(),async check=>{
+      await request('/api/notebook/openNotebook',{notebook:id})
+      check()
+      const {notebooks}=await request('/api/notebook/lsNotebooks',{})
+      if(!notebooks.some(n=>n.id===id&&!n.closed))throw Error('尚未确认笔记本已打开，请刷新。')
+    })
+  }
+  function changeIcon(row,rect,current){
+    if(!ready()||!valid(row.id)||!emoji)return notify('当前无法更换图标。')
+    const origin=token(),id=row.id,isBook=row.kind==='book'
+    const options={targetID:id,position:{x:rect.left,y:rect.bottom},selectedCB:icon=>{
+      if(typeof icon!=='string')return
+      return write(origin,async check=>{
+        if(!current())throw Error('目录已变化，请重新选择图标。')
+        if(isBook){
+          const b=book(id)
+          if(!b||b.closed||(b.icon||'')!==(row.icon||''))throw Error('笔记本已变化，请刷新。')
+          await request('/api/notebook/setNotebookIcon',{notebook:id,icon})
+          check()
+          const saved=await request('/api/notebook/lsNotebooks',{})
+          if(!saved?.notebooks?.some(n=>n.id===id&&(n.icon||'')===icon))throw Error('未确认笔记本图标，请刷新后核对。')
+        }else{
+          const [prior,attrs]=await Promise.all([
+            request('/api/filetree/getPathByID',{id}),request('/api/attr/getBlockAttrs',{id})
+          ])
+          check()
+          if(!current()||!prior?.path||prior.path.split('/').pop()!==id+'.sy'||
+            !attrs||attrs.id&&attrs.id!==id||(attrs.icon||'')!==(row.icon||''))throw Error('文档已变化，请刷新。')
+          await request('/api/attr/setBlockAttrs',{id,attrs:{icon}})
+          check()
+          const saved=await request('/api/attr/getBlockAttrs',{id})
+          check()
+          if(!saved||(saved.icon||'')!==icon)throw Error('未确认文档图标，请刷新后核对。')
+          // Native editor tabs cache icons separately from the tree.
+          for(const tab of models?.()?.editor||[]){
+            if(tab.editor?.protyle?.block?.rootID===id)tab.parent?.setDocIcon?.(icon)
+          }
+          tree()?.onRename?.({box:prior.notebook,path:prior.path})
+          tree()?.pinnedDocs?.scheduleRefresh?.()
+        }
+      })
+    }}
+    if(row.icon?.startsWith('api/icon/getDynamicIcon?'))options.dynamicIconURL='/'+row.icon
+    emoji(options)
+  }
+  function fixedLayout(){
+    const fixedPinnedDocs=config().fixedPinnedDocs===false
+    return write(token(),async check=>{
+      await request('/api/setting/patch',{fileTree:{fixedPinnedDocs}})
+      check()
+      const result=await request('/api/setting/getSection',{namespace:'fileTree'})
+      check()
+      if(result?.conf?.fileTree?.fixedPinnedDocs!==fixedPinnedDocs)throw Error('置顶区域设置未确认')
+      if(config().fixedPinnedDocs!==fixedPinnedDocs){
+        config().fixedPinnedDocs=fixedPinnedDocs
+        tree()?.pinnedDocs?.updateLayout?.()
+      }
+    },refreshPins)
+  }
+  function arrange({kind,ids,targetID,after},current){
+    if(!['books','pin','repin'].includes(kind)||!ids.length||!ids.every(valid)||
+      new Set(ids).size!==ids.length||ids.includes(targetID)||targetID&&!valid(targetID))return
+    return write(token(),async check=>{
+      const books=kind==='books'
+      async function read(){
+        const data=books?(await request('/api/notebook/lsNotebooks',{})).notebooks:
+          await request('/api/filetree/getPinnedDocs',{})
+        check()
+        if(!Array.isArray(data))throw Error('未能核对原生顺序')
+        return data.filter(x=>books?!x.closed:!x.unavailable).map(x=>x.id)
+      }
+      const before=await read()
+      if(!current()||targetID&&!before.includes(targetID)||
+        books&&(config().sort!==6||!targetID||!ids.every(id=>before.includes(id)))||
+        kind==='repin'&&!ids.every(id=>before.includes(id)))throw Error('列表已变化，请刷新后重新拖动。')
+      if(books)await request('/api/notebook/reorder',{sourceIDs:ids,targetID,position:after?'after':'before'})
+      else await request('/api/filetree/updatePinnedDocs',{ids,targetID,action:'pin',after})
+      check()
+      const result=await read()
+      const at=result.indexOf(targetID)
+      const moving=new Set(ids)
+      const rest=values=>values.filter(id=>!moving.has(id))
+      const offset=targetID?at+(after?1:-ids.length):result.indexOf(ids[0])
+      if(offset<0||targetID&&at<0||ids.some((id,i)=>result[offset+i]!==id)||
+        JSON.stringify(rest(before))!==JSON.stringify(rest(result)))throw Error('未能确认顺序，请核对思源文档树。')
+      if(books)tree()?.onNotebookSortChanged?.()
+      else tree()?.pinnedDocs?.scheduleRefresh?.()
+    },kind==='books'?refresh:refreshPins)
+  }
+  async function convert(source,index,targetId,position,current,origin){
+    const to=index.location(index.byId.get(targetId))
+    if(!current()||!ready(origin)||writing)return
+    if(source.book!==to.book){
+      const from=index.byId.get(source.root)
+      if(!from)return notify('找不到来源文档，请刷新后重试。')
+      const text=index.location(from).label+' → '+to.label+({before:' 之前',after:' 之后',inside:' 内'})[position]
+      if(await confirm({type:'cross',text,conversionTitle:'跨笔记本转换为文档'})!=='ok')return
+    }
+    return write(origin,guardSession=>convertBlock({request,children,books:()=>window.siyuan.notebooks,
+      check(){guardSession();if(!current())throw Error('目标已变化，已取消转换。')}
+    },source,index,targetId,position))
+  }
+  async function heading({receiver,marker,ids},rows,current,commit){
+    const origin=token()
+    const editor=editors?.().find(e=>e?.protyle?.wysiwyg?.element===receiver)?.protyle
+    if(!editor||!ready(origin)||writing||!current())return
+    const targetId=editor.block.rootID,toBook=editor.notebookId
+    const index=moveIndex(rows)
+    const target=index.byId.get(targetId)
+    if(!target||!valid(marker.id)||!ids.every(id=>valid(id)&&index.byId.has(id)))return notify('请核对来源文档与目标编辑器。')
+    const dest=index.location(target)
+    const path=target.kind==='book'?'/'+targetId+'.sy':dest.path
+    const sources=ids.map(id=>index.location(index.byId.get(id)))
+    const boundary=()=>sources.every(src=>permittedBooks(window.siyuan.notebooks,src.book,toBook))
+    if(!boundary()||dest.book!==toBook||ids.some(id=>path.split('/').includes(id)||id===targetId))
+      return notify('不能转换到自身、子文档或不允许跨入的笔记本。')
+    if(sources.some(src=>src.book!==toBook)){
+      const text=sources.map(src=>src.label).join('、')+' → '+dest.label
+      if(await confirm({type:'cross',text,conversionTitle:'跨笔记本转换为标题'})!=='ok')return
+    }
+    return write(origin,async check=>{
+      function verify(){
+        check()
+        if(!current()||!boundary()||editor.disabled||editor.options?.backlinkData||
+          editor.block.rootID!==targetId||editor.notebookId!==toBook||editor.wysiwyg.element!==receiver||
+          !receiver.isConnected||!receiver.contains(marker.node)||marker.node.dataset.nodeId!==marker.id)
+          throw Error('编辑器或拖动目标已变化，已取消转换。')
+      }
+      verify()
+      // Check real paths in bounded batches. No pending drag is carried into
+      // a replacement editor. An error cancels the whole handoff.
+      for(let offset=0;offset<ids.length;offset+=4){
+        const paths=await Promise.all(ids.slice(offset,offset+4).map(id=>request('/api/filetree/getPathByID',{id})))
+        verify()
+        if(paths.some((loc,i)=>loc?.notebook!==sources[offset+i].book||loc.path!==sources[offset+i].path))
+          throw Error('来源文档已移动，已取消转换。')
+      }
+      const block=await request('/api/block/getBlockInfo',{id:marker.id,notebook:toBook})
+      verify()
+      if(block?.rootID!==targetId||block.box!==toBook||block.path!==path||block.publishAccessRequired||!commit())
+        throw Error('落点已变化，未交给思源转换。')
+    })
+  }
+  return {panel,openBook,changeIcon,config,fixedLayout,arrange,token,ready,tabs,editors,convert,heading,
+    pinSocket(){
+      const file=tree()
+      return file?.disposed?undefined:file?.ws
+    },
+    rootEnabled:id=>config().boxDocEnabled===true&&!!book(id)&&!book(id).closed,
+    closed:()=>closedBooks(window.siyuan.notebooks||[],config().showLockedNotebooks),
+    busy:()=>writing}
+}
+module.exports={nativeActions,createNativeLocate,openGesture,iconChoice,closedBooks}
+
+return module.exports
+})()
+// reference-drag.js
+modules["reference-drag.js"]=(()=>{
+const module={exports:{}}
+// Navigator retains pointer capture. SiYuan owns both the preview and the
+// transaction. Only one native receiver may be active at any given time.
+function offerEffect(transfer,effect){
+  try{
+    transfer.dropEffect=effect
+    if(transfer.dropEffect===effect)return true
+    // Electron can ignore writes on a constructed DataTransfer. Only shadow
+    // that instance, before dragover. SiYuan may preventDefault AND set
+    // 'none' to refuse the drop, so its final value must still be observable.
+    return transfer.dropEffect==='none'&&Reflect.defineProperty(transfer,'dropEffect',{
+      configurable:true,writable:true,value:effect
+    })
+  }catch{return false}
+}
+function headingMarker(receiver){
+  const matches=receiver.querySelectorAll('.dragover__top,.dragover__bottom,.dragover__left,.dragover__right')
+  // Only an absent marker may still be pending. An invalid one is final.
+  if(!matches.length)return undefined
+  if(matches.length!==1)return null
+  const node=matches[0],id=node.dataset.nodeId
+  if(!/^\d{14}-[0-9a-z]{7}$/.test(id)||node.closest('.av,[data-type="NodeBlockQueryEmbed"]'))return null
+  const side=['top','bottom','left','right'].find(s=>node.classList.contains('dragover__'+s))
+  const updated=node.getAttribute?.('updated')??node.dataset.updated
+  return side?{node,id,side,updated}:null
+}
+function referenceDrag(root,source,schedule,convert){
+  const win=root.ownerDocument.defaultView
+  const ids=[...new Set(Array.isArray(source)?source:[source])]
+  if(!win?.DataTransfer||!win.DragEvent||!ids.length||ids.some(id=>!/^\d{14}-[a-z0-9]{7}$/.test(id)))return
+  let active,transfer
+  function send(target,type,x=-1,y=-1){
+    const event=new win.DragEvent(type,{altKey:active?.kind==='heading',
+      bubbles:true,cancelable:true,view:win,dataTransfer:transfer,clientX:x,clientY:y
+    })
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  function scroll(e){
+    if(active&&e.target.contains?.(active.receiver))schedule()
+  }
+  function detach(){
+    if(!active)return
+    const old=active
+    active=null
+    win.removeEventListener('scroll',scroll,true)
+    return old
+  }
+  function leave(){
+    const old=detach()
+    if(old&&send(old.receiver,'dragleave')&&old.kind!=='tabs'){
+      old.receiver.dispatchEvent(new win.DragEvent('dragend',{view:win,dataTransfer:transfer}))
+    }
+  }
+  function destination(el,heading=false){
+    if(!el?.isConnected||root.contains(el)||win.siyuan?.isPublish||
+      el.closest('[data-type="NodeBlockQueryEmbed"],[inert]'))return null
+    const bar=el.closest('.layout-tab-bar')
+    if(bar){
+      if(heading)return null
+      const receiver=bar.parentElement
+      if(!receiver||receiver.classList.contains('layout-tab-bars--document-drop'))return null
+      return {kind:'tabs',receiver}
+    }
+    const receiver=el.closest('.protyle .protyle-wysiwyg')
+    if(!receiver||win.siyuan?.config?.readonly!==false)return null
+    if(el.closest('.av,[data-type="NodeAttributeView"]')){
+      if(heading)return null
+      const item=el.closest('.av__row,.av__gallery-item,.av__gallery-add')
+      if(!item||item.classList.contains('av__row--header')||receiver.getAttribute?.('contenteditable')==='false')return null
+      return {kind:'database',receiver,item}
+    }
+    if(heading&&!convert)return null
+    return el.isContentEditable?{kind:heading?'heading':'text',receiver}:null
+  }
+  function same(a,b){
+    return !!a&&!!b&&a.receiver===b.receiver&&a.kind===b.kind&&a.item===b.item
+  }
+  function over(el,x,y,heading=false){
+    const next=destination(el,heading)
+    if(active&&!same(active,next))leave()
+    if(!next)return false
+    if(!active){
+      transfer=new win.DataTransfer()
+      transfer.setData('application/siyuan-file',ids.join(','))
+      // Tab headers also support structural moves. Offer only the open payload.
+      if(next.kind!=='tabs')transfer.setData('application/siyuan-documents',JSON.stringify({ids}))
+      active=next
+      win.addEventListener('scroll',scroll,true)
+      send(el,'dragenter',x,y)
+      if(active!==next)return false
+    }
+    if(offerEffect(transfer,heading?'move':'copy')&&send(el,'dragover',x,y)&&
+      transfer.dropEffect!=='none'&&same(active,next)){
+      if(heading)active.marker=headingMarker(active.receiver)
+      return true
+    }
+    leave()
+    return false
+  }
+  function convertAt(el,x,y){
+    // Do not turn a last-moment modifier or a stale hover into a mutation.
+    // Save the exact node and side from the most recent rendered preview.
+    const shown=active
+    leave()
+    if(!shown?.marker||!same(shown,destination(el,true)))return
+    const {marker,receiver}=shown
+    const text=marker.node.textContent
+    const cancel=new AbortController()
+    const stop=()=>cancel.abort()
+    for(const name of ['blur','dragstart'])win.addEventListener(name,stop,{signal:cancel.signal})
+    win.addEventListener('pointerdown',e=>{
+      if(!e.target.closest?.('.two-nav-dialog'))stop()
+    },{capture:true,signal:cancel.signal})
+    win.addEventListener('keydown',e=>{if(e.key==='Escape')stop()},{signal:cancel.signal})
+    const commit=()=>{
+      if(cancel.signal.aborted||win.siyuan.dragElement)return false
+      const hit=root.ownerDocument.elementFromPoint(x,y)
+      if(!same(shown,destination(hit,true)))return false
+      const current=()=>!cancel.signal.aborted&&!win.siyuan.dragElement&&
+        root.ownerDocument.elementFromPoint(x,y)===hit&&same(shown,destination(hit,true))
+      try{
+        if(!over(hit,x,y,true))return false
+        // On re-entry SiYuan 3.9.1 remembers the block on the first dragover
+        // and draws its edge on the next one. Never repeat a rejected hover
+        // or a drop, or accept an edge different from the one the user saw.
+        if(active.marker===undefined&&(!current()||!over(hit,x,y,true)))return false
+        const final=active?.marker
+        if(!final||!current()||final.id!==marker.id||final.node!==marker.node||final.side!==marker.side||
+          final.updated!==marker.updated||final.node.textContent!==text)return false
+        // SiYuan's own Alt-drop performs doc2Heading and refreshes the editor.
+        send(hit,'drop',x,y)
+        detach()
+        // SiYuan reads the edge synchronously, but a rejected request can skip
+        // its cleanup. Clear only the edge we handed off, before another drag.
+        if(final.node.dataset.nodeId===final.id)final.node.classList.remove('dragover__'+final.side)
+        return true
+      }finally{leave()}
+    }
+    Promise.resolve(convert({receiver,marker,ids},commit))
+      .catch(()=>console.warn('[siyuan-two-navigator] 未能确认文档转换，请核对来源和目标。'))
+      .finally(stop)
+  }
+  function drop(el,x,y,heading=false){
+    if(heading)return convertAt(el,x,y)
+    if(active?.kind==='heading'){leave();return}
+    if(!over(el,x,y))return
+    const last=destination(el)
+    if(!same(last,active)||last.kind==='database'&&!last.item.matches(
+      '.dragover__top,.dragover__bottom,.dragover__left,.dragover__right')){
+      leave()
+      return
+    }
+    detach()
+    send(el,'drop',x,y)
+  }
+  return {over,leave,drop}
+}
+module.exports={referenceDrag}
+
+return module.exports
+})()
 // drag.js
 modules["drag.js"]=(()=>{
 const module={exports:{}}
 const {moveIndex,createSortHint,planChange}=modules["moves.js"]
 const {dropZone,moveTargetSafe,planHierarchy}=modules["hierarchy.js"]
-// Keep the gesture inside the dock. Never hand a SiYuan native drag payload
-// to the editor or the original document tree.
-function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,createSortHint,planChange}){
+const {referenceDrag}=modules["reference-drag.js"]
+function headingKey(e){return !!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey}
+function modified(e){return e.altKey||e.ctrlKey||e.metaKey||e.shiftKey}
+function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,createSortHint,planChange},native){
   const listeners=new AbortController()
   let drag,frame=null,blockClick=false
   function listen(node,event,handler){
@@ -5201,8 +6001,11 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
     if(!drag)return
     if(frame!==null)cancelAnimationFrame(frame)
     frame=null
-    const {source,marker,hint,pointer}=drag
+    const {source,marker,hint,pointer,reference}=drag
+    drag.sourceWatch?.disconnect()
     drag=null
+    reference?.leave()
+    root.classList.remove('can-pin')
     source.classList.remove('sorting')
     marker?.removeAttribute('data-drop')
     hint?.remove()
@@ -5210,17 +6013,32 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
     if(source.hasPointerCapture(pointer))source.releasePointerCapture(pointer)
     released?.()
   }
+  // Removing the captured label can send pointerup and lostpointercapture
+  // outside this panel. Watch child changes only during an external preview.
+  function watchSource(current){
+    const Observer=root.ownerDocument.defaultView.MutationObserver
+    if(!Observer)return
+    const watch=new Observer(()=>{
+      if(drag===current&&current.sourceWatch===watch&&!current.source.isConnected)clear()
+    })
+    watch.observe(root,{childList:true,subtree:true})
+    current.sourceWatch=watch
+  }
   function down(e){
     if(drag)return
     blockClick=false
-    if(e.button!==0||!e.isPrimary||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.pointerType==='touch')return
+    if(e.button!==0||!e.isPrimary||e.ctrlKey||e.metaKey||e.shiftKey||e.pointerType==='touch')return
     const source=e.target.closest('.label')
     const marking=root.classList?.contains?.('marking')
-    if(!source||source.isConnected===false||source.dataset.kind==='book'||!marking&&source.matches?.('.fixed-row .label'))return
+    if(!source||source.isConnected===false)return
+    const book=source.dataset.kind==='book'
+    const fixed=!marking&&source.matches?.('.fixed-row .label')
+    if(e.altKey&&(!native?.heading||marking||book))return
+    if(book&&(marking||!native?.books())||fixed&&(!native?.pins()||!source.closest('[data-pinned]')))return
     if(marking&&e.target.closest('.title')===null)blockClick=true
     const rows=getRows()
     if(!rows&&!marking)return
-    drag={source,marking,id:source.dataset.id,pointer:e.pointerId,x:e.clientX,y:e.clientY,
+    drag={source,marking,book,fixed,altStart:!!e.altKey,id:source.dataset.id,pointer:e.pointerId,x:e.clientX,y:e.clientY,
       list:source.closest('.scroll'),rows,selection:[...selected],
       ids:selected.has(source.dataset.id)?[...selected]:[source.dataset.id]}
     source.setPointerCapture(e.pointerId)
@@ -5228,9 +6046,29 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
   function start(){
     drag.active=true
     blockClick=true
-    const {rows,id}=drag
+    const {rows,id,ids:sourceIds}=drag
     drag.note=drag.source.dataset.kind==='note'
     if(drag.marking)return
+    if(drag.book||drag.fixed)drag.ids=[id]
+    if(!drag.book&&root.classList?.contains?.('live')){
+      // Selection order can be reversed. Keep every selected document,
+      // including descendants, in the order shown by the source list.
+      // Fixed rows move individually. Still check the original selection for pinning.
+      const picked=new Set(sourceIds)
+      const ordered=drag.ids.length>1&&drag.list.querySelectorAll?
+        [...drag.list.querySelectorAll('.label')].map(el=>el.dataset.id).filter(k=>picked.has(k)):drag.ids
+      const docs=new Map(rows.filter(r=>r.kind!=='book'&&picked.has(r.id)).map(r=>[r.id,r.kind]))
+      if(ordered.length===drag.ids.length&&(drag.fixed||docs.size===picked.size)&&ordered.every(k=>docs.has(k))){
+        drag.reference=referenceDrag(root,ordered,schedule,native?.heading&&
+          ((target,commit)=>native.heading(target,rows,commit)))
+        // Folders can be referenced, but only notes appear in the pinned list.
+        if(drag.note&&sourceIds.every(k=>docs.get(k)==='note')){
+          drag.pinIds=ordered
+          if(native?.pins())root.classList.add('can-pin')
+        }
+      }
+    }
+    if(drag.book||drag.fixed)return
     if(drag.list.classList?.contains('pins-unavailable')){
       drag.hintFor=()=>({allowed:false,reason:'置顶状态尚未读回，请稍后再试'})
       return
@@ -5274,25 +6112,43 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
   }
   function targetList(x,y){
     const el=document.elementFromPoint(x,y)
+    if(native&&el&&root.contains(el)&&!el.closest('[inert],[hidden]')){
+      const pin=el.closest('.fixed-row[data-pinned],.pin-bar,.pin-empty')
+      if(pin)return {list:pin.closest('.pinned-sticky,.scroll')||root.querySelector('.list .scroll'),pin}
+    }
     const row=el?.closest('.row')
     if(row&&drag.list.contains(row))return {list:drag.list,row}
     const list=el?.closest('.scroll')
     if(list&&root.contains(list)&&!list.closest('[inert],[hidden]')&&list.closest('.nav')&&
        drag.index?.byId.get(drag.id)?.kind==='note')return {list,row}
-    return {list:drag.list,row:null}
+    return {list:drag.list,row:null,element:el}
   }
   function hit(x,y,hitTest=targetList(x,y)){
-    const {list,row}=hitTest
+    const {list,row,pin}=hitTest
     const {id,index}=drag
+    if(pin&&drag.pinIds&&native.pins()){
+      const targetID=pin.dataset.pinned||''
+      if(drag.pinIds.includes(targetID))return {}
+      const rect=pin.getBoundingClientRect()
+      const after=!!targetID&&y>=rect.top+rect.height/2
+      return {row:pin,target:pin,action:{type:'native',kind:drag.fixed?'repin':'pin',
+        ids:drag.pinIds,targetID,after,position:targetID?(after?'after':'before'):'inside'}}
+    }
+    if(drag.fixed)return {}
     if(!row||row.isConnected===false||!list.contains(row)||row.matches?.('.fixed-row .row'))return {}
     const target=row.querySelector('.label')
     const targetId=target?.dataset.id
     if(!targetId||targetId===id)return {}
     const rect=row.getBoundingClientRect()
     const position=dropZone(y-rect.top,rect.height)
+    if(drag.book){
+      if(!native.books()||target.dataset.kind!=='book')return {}
+      const after=y>=rect.top+rect.height/2
+      return {row,target,action:{type:'native',kind:'books',ids:[id],targetID:targetId,after,position:after?'after':'before'}}
+    }
     if(!index)return {row,target,action:{position}}
     const from=index.byId.get(id),to=index.byId.get(targetId)
-    if(!to||!from||to.kind==='book'||list!==drag.list&&position!=='inside')return {}
+    if(!to||!from||to.kind==='book'&&(!native||position!=='inside')||list!==drag.list&&position!=='inside')return {}
     const same=drag.ids.length===1&&from.parentId===to.parentId&&from.kind===to.kind&&
       from.sortMode===6&&position!=='inside'&&!(from.kind==='folder'&&index.byId.get(from.parentId)?.kind==='note')
     return {row,target,action:{type:same?'sort':'drop',targetId,position}}
@@ -5334,9 +6190,31 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
         }
       }
     }
+    // Reuse this frame's hit test. Only a point outside the row targets
+    // can reach the editor. Returning to the dock restores its normal hints.
+    if(drag.reference){
+      const current=drag
+      const el=hitTest.element&&(!drag.modified||drag.heading)&&drag.source.isConnected&&intact()?hitTest.element:null
+      const previewing=drag.reference.over(el,x,y,drag.heading)
+      if(drag!==current)return
+      if(previewing){
+        if(!current.source.isConnected){clear();return}
+        if(!current.sourceWatch)watchSource(current)
+      }else if(current.sourceWatch){
+        current.sourceWatch.disconnect()
+        current.sourceWatch=null
+      }
+      if(previewing||drag.heading||drag.altStart){
+        drag.marker?.removeAttribute('data-drop')
+        drag.marker=null
+        drag.hint?.remove()
+        drag.hint=null
+        return
+      }
+    }
     const {row,target,action}=hit(x,y,hitTest)
     const preview=!intact()?{allowed:false,reason:'选区已变化'}:
-      action?drag.hintFor(action):null
+      action?.type==='native'?{allowed:!drag.modified}:action?drag.hintFor(action):null
     const position=action?.position
     const hint=drag.hint??=showHint()
     if(drag.row!==row||drag.position!==position||drag.reason!==preview?.reason||!hint.textContent){
@@ -5345,11 +6223,18 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
       drag.reason=preview?.reason
       drag.marker?.removeAttribute('data-drop')
       drag.marker=null
-      if(preview?.allowed)mark(row,position)
+      if(preview?.allowed){
+        if(action.type==='native'){
+          drag.marker=action.kind==='books'?row.parentElement:row
+          drag.marker.dataset.drop=position
+        }else mark(row,position)
+      }
       const after=drag.note&&row?.classList?.contains('expanded')?'排在整个分支后　':'排在后面　'
+      const nativeHint=action?.kind==='books'?'调整笔记本顺序':action?.kind==='repin'?'调整置顶顺序':'置顶文档'
       hint.textContent=preview?.allowed?
+        action.type==='native'?nativeHint:
         (position==='inside'?'移入　':position==='after'?after:'排在前面　')+target.querySelector('.title').textContent:
-        preview?.reason||'拖到条目中间移入，上下沿调整位置'
+        preview?.reason||(drag.book?'拖到其他笔记本调整顺序':drag.fixed?'拖到置顶项调整顺序':'拖到条目中间移入，上下沿调整位置')
       hint.classList.toggle('invalid',!!preview&&!preview.allowed)
     }
     if(drag.note)return
@@ -5366,6 +6251,8 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
     }
     e.preventDefault()
     if(drag.marking)return
+    drag.heading=headingKey(e)
+    drag.modified=modified(e)
     drag.x=e.clientX
     drag.y=e.clientY
     schedule()
@@ -5378,16 +6265,25 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
     }
     e.preventDefault()
     const index=drag.index
-    let plan
+    let plan,operation
+    const snapshot=drag.rows
     try{
       // A pointerup may beat the next frame. Never commit a cached hover target.
-      if(drag.index&&drag.source.isConnected!==false&&intact()&&drag.rows===getRows()){
-        const {action}=hit(e.clientX,e.clientY)
-        if(action&&drag.hintFor(action).allowed)plan=action.type==='sort'?planner.planChange(drag.rows,drag.id,action,index):
-          planHierarchy(index,{...action,id:drag.id,ids:drag.ids})
+      if((!index&&!drag.reference&&!drag.book&&!drag.fixed)||drag.source.isConnected===false||!intact()||drag.rows!==getRows())return
+      const point=targetList(e.clientX,e.clientY)
+      if(point.element&&(!modified(e)||headingKey(e))&&drag.reference){
+        drag.reference.drop(point.element,e.clientX,e.clientY,headingKey(e))
+        return
       }
+      if(drag.heading||drag.altStart||e.altKey)return
+      const {action}=hit(e.clientX,e.clientY,point)
+      if(action?.type==='native'){
+        if(!modified(e))operation=action
+      }else if(index&&action&&drag.hintFor(action).allowed)plan=action.type==='sort'?planner.planChange(drag.rows,drag.id,action,index):
+        planHierarchy(index,{...action,id:drag.id,ids:drag.ids})
     }finally{clear()}
-    if(plan?.allowed)move(plan,index)
+    if(operation)native.arrange(operation,snapshot)
+    else if(plan?.allowed)move(plan,index)
   }
   listen(root,'pointerdown',down)
   listen(root,'pointermove',motion)
@@ -5399,7 +6295,15 @@ function bindRowDrag(root,getRows,selected,move,released,planner={moveIndex,crea
   })
   // In capture phase the editor also blurs when a title takes focus.
   listen(window,'blur',e=>{if(e.target===window)clear()})
+  function modifier(e){
+    if(!drag?.active||!drag.reference||!['Alt','Shift','Control','Meta'].includes(e.key))return
+    drag.modified=modified(e)
+    drag.heading=headingKey(e)
+    schedule()
+  }
+  listen(window,'keyup',modifier)
   listen(window,'keydown',e=>{
+    modifier(e)
     if(drag&&e.key==='Escape'){
       e.preventDefault()
       e.stopPropagation()
@@ -5551,8 +6455,10 @@ return module.exports
 // view.js
 modules["view.js"]=(()=>{
 const module={exports:{}}
+const {openGesture,iconChoice}=modules["native-actions.js"]
 const {planHierarchy}=modules["hierarchy.js"]
 const {keySelection}=modules["hotkeys.js"]
+const {bindTreeDrop}=modules["tree-drop.js"]
 const {bindRowDrag}=modules["drag.js"]
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=modules["preferences.js"]
 const {moveIndex}=modules["moves.js"]
@@ -5935,7 +6841,22 @@ function mount(root,rows,actions={}){
       (plan.kind!=='note'||!query&&prefs.options.sort==='native')&&canDrop(plan,pins,fixedIds,visible)
     if(current())actions.move(plan,rows,cached,{root,current,navigationRevision:revision})
   }
-  const drag=actions.move?bindRowDrag(root,()=>actions.waitingForTree?.()?null:rows,selected,drop,resume):null
+  const drag=actions.move?bindRowDrag(root,()=>actions.waitingForTree?.()?null:rows,selected,drop,resume,undefined,
+    actions.native&&{
+      books:()=>actions.native.config().sort===6,
+      heading:(target,snapshot,commit)=>{
+        const current=()=>!disposed&&visibleRoot()&&!marking&&!saving&&rows===snapshot&&
+          !actions.waitingForTree?.()&&target.ids.every(visible)
+        return actions.native.heading(target,snapshot,current,commit)
+      },
+      pins:()=>!query&&Array.isArray(pins)&&!pinsPending,
+      arrange:(op,snapshot)=>{
+        const current=()=>!disposed&&visibleRoot()&&!marking&&!saving&&snapshot===rows&&
+          (op.kind==='books'||Array.isArray(pins)&&!pinsPending&&!query&&op.ids.every(id=>find(id)?.kind==='note'))&&
+          !actions.waitingForTree?.()&&op.ids.every(visible)
+        if(current())actions.native.arrange(op,current)
+      }
+    }):null
   let sorting={}
   let anchor=null,single=false
   const prefs=actions.prefs||createPreferences('',undefined,undefined,true)
@@ -6020,7 +6941,7 @@ function mount(root,rows,actions={}){
     query=input.value.normalize('NFKC').trim()
     anchor=null
     selected.clear()
-    draw()
+    draw('query')
     noteList.scrollTop=query?0:positions.get(s.dir)||0
   }
   input.onkeydown=e=>{
@@ -6151,8 +7072,19 @@ function mount(root,rows,actions={}){
     reconcileSelection()
     if(focus&&visible(focus)&&doc.activeElement===doc.body)
       noteList.querySelector('.label[data-id="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true})
+    selectionCount()
+  }
+  function selectionText(){
+    return selected.size?'已选 '+selected.size+' 项':path(s.dir)
+  }
+  function selectionCount(){
     const crumb=$('footer .crumb')
-    if(crumb)crumb.textContent=selected.size?'已选 '+selected.size+' 项':path(s.dir)
+    if(crumb)crumb.textContent=selectionText()
+  }
+  function paintPicked(container=root){
+    const selector=selected.size?'.row > .label':'.row.picked > .label'
+    for(const label of container.querySelectorAll(selector))
+      label.parentElement.classList.toggle('picked',selected.has(label.dataset.id))
   }
   function drawRow(r,isDir){
     const on=r.id===(isDir?s.dir:s.open)
@@ -6214,18 +7146,19 @@ function mount(root,rows,actions={}){
     }
   }
   const visibleIds=new Map()
-  function visible(id){
+  function visible(id){return inPane(id,visibleIds)}
+  function inPane(id,lists){
     const right=find(id)?.kind==='note'
-    return !disposed&&root.isConnected&&shownPage(s.hidden,right?'right':'left')&&!!visibleIds.get(right?noteList:navList)?.includes(id)
+    if(disposed||!root.isConnected||!shownPage(s.hidden,right?'right':'left'))return false
+    const ids=lists.get(right?noteList:navList)
+    return ids instanceof Set?ids.has(id):!!ids?.includes(id)
   }
-  function reconcileSelection(){
+  function reconcileSelection(repaint=false){
     const size=selected.size
-    anchor=trimSelection(selected,anchor,visible)
-    if(size!==selected.size){
-      for(const el of root.querySelectorAll('.row.picked')){
-        if(!selected.has(el.querySelector('.label')?.dataset.id))el.classList.remove('picked')
-      }
-    }
+    // Keep the display arrays ordered. Only a batch needs a membership index.
+    const byPane=size>1?new Map([...visibleIds].map(([list,ids])=>[list,new Set(ids)])):visibleIds
+    anchor=trimSelection(selected,anchor,id=>inPane(id,byPane))
+    if(repaint||size!==selected.size)paintPicked()
   }
   function drawNotes(items){
     if(!live||items.length<500)return items.map(r=>drawRow(r,false)).join('')
@@ -6240,25 +7173,60 @@ function mount(root,rows,actions={}){
     }
     return html
   }
+  let closedExpanded=false
+  function drawClosed(){
+    if(!actions.native||disposed)return
+    const {closed,locked}=actions.native.closed()
+    const row=b=>'<button class="closed-book" data-act="open-book" data-id="'+safe(b.id)+'">'+
+      (b.encrypted?'解锁　':'打开　')+safe(b.name)+'</button>'
+    navList.querySelectorAll('.closed-books,.closed-book').forEach(el=>el.remove())
+    if(marking)return
+    if(locked.length)navList.insertAdjacentHTML('beforeend',locked.map(row).join(''))
+    if(closed.length){
+      navList.insertAdjacentHTML('beforeend','<details class="closed-books"'+(closedExpanded?' open':'')+
+        '><summary>已关闭的笔记本　'+closed.length+'</summary>'+closed.map(row).join('')+'</details>')
+      const group=navList.querySelector('.closed-books')
+      group.ontoggle=()=>{if(group.isConnected)closedExpanded=group.open}
+    }
+  }
+  function syncPinLayout(){
+    const button=noteList.querySelector('[data-act=pin-layout]')
+    if(!button)return
+    const sticky=actions.native.config().fixedPinnedDocs!==false
+    if(button.getAttribute('aria-pressed')===String(sticky))return
+    if(drag?.engaged()){pinsPending=true;return}
+    button.closest('.pinned-area').classList.toggle('pinned-sticky',sticky)
+    button.title=sticky?'取消固定置顶区域':'固定置顶区域'
+    button.setAttribute('aria-pressed',String(sticky))
+    button.innerHTML=svg(sticky?'collapse':'expand')
+  }
   function drawList(list,items,nav){
     if(!nav){
+      if(actions.native)$('.list header .pin-empty')?.remove()
       fixedIds=new Set()
       list.classList.toggle('pins-unavailable',pins==null)
     }
     if(!nav&&live&&!query){
       const {fixed,rest}=partitionNotes(items,pins?.length?visiblePins(pins,find):[])
       if(fixed.length){
-        list.innerHTML='<button class="fixed-heading" data-act="toggle-pins" aria-expanded="'+!pinsCollapsed+'">已固定'+svg('arrow')+'</button>'+
-          (pinsCollapsed?'':fixed.map(r=>'<div class="fixed-row">'+drawRow(r,false)+'</div>').join(''))+
+        const roots=new Set(pins.map(p=>p.id))
+        const layout=actions.native?'<button data-act="pin-layout"></button>':''
+        list.innerHTML='<div class="pinned-area"><div class="pin-bar">'+
+          '<button class="fixed-heading" data-act="toggle-pins" aria-expanded="'+!pinsCollapsed+'">已固定' +svg('arrow')+'</button>'+layout+'</div>'+
+          (pinsCollapsed?'':fixed.map(r=>'<div class="fixed-row"'+(roots.has(r.id)?' data-pinned="'+safe(r.id)+'"':'')+'>'+drawRow(r,false)+'</div>').join(''))+'</div>'+
           (rest.length?'<div class="files-heading">文件</div>'+drawNotes(rest):'')
+        if(actions.native)syncPinLayout()
         fixedIds=new Set(fixed.map(r=>r.id))
         visibleIds.set(list,(pinsCollapsed?rest:fixed.concat(rest)).map(r=>r.id))
         return
       }
     }
     list.innerHTML=(nav?items.map(r=>drawRow(r,true)).join(''):drawNotes(items))||'<div class="empty">'+(nav?'暂无打开的笔记本':query?'没有匹配的笔记':'暂无直属笔记')+'</div>'
+    if(!nav&&actions.native&&!query&&Array.isArray(pins))
+      $('.list header').insertAdjacentHTML('beforeend','<div class="pin-empty">拖到这里置顶</div>')
     if(!nav&&pins===null&&!query)list.insertAdjacentHTML('afterbegin','<button data-act="retry-pins">置顶读取失败，点击重试</button>')
     visibleIds.set(list,items.map(r=>r.id))
+    if(nav)drawClosed()
   }
   function sortStatus(state){
     sorting=state
@@ -6277,11 +7245,18 @@ function mount(root,rows,actions={}){
     root.toggleAttribute('data-nav-more',prefs.options.showMore)
     root.toggleAttribute('data-nav-add',prefs.options.showAdd)
   }
-  function draw(){
+  function draw(change){
     gestures.clear()
     applyQuick()
     menuRevision++
     drag?.clear()
+    if(change==='selection'){
+      stopShortcuts?.cancel()
+      reconcileSelection(true)
+      selectionCount()
+      resume()
+      return
+    }
     const focused=root.contains(document.activeElement)?document.activeElement:null
     markTools()
     drawShortcuts()
@@ -6335,11 +7310,13 @@ function mount(root,rows,actions={}){
         sort.value=prefs.options.sort
         sort.onchange=()=>prefs.apply({...prefs.options,sort:sort.value})
       }
-      drawList($(q+' .scroll'),items,nav)
+      // A title filter never changes the directory projection.
+      if(nav&&change==='query')paintPicked(navList)
+      else drawList($(q+' .scroll'),items,nav)
     }
     if(!live) $('article').innerHTML='<div class="cap">'+svg('doc')+ '<span title="'+safe(path(s.open))+'">'+safe(path(s.open))+'</span>'+button(s.full?'less':'more',s.full?'恢复导航和列表':'展开正文','full')+'</div><div class="body"><h2>'+safe(current.title)+'</h2><p>'+safe(current.body||(current.kind==='book'?'选择中栏笔记，查看示例正文。':'这篇示例文档还没有正文。'))+'</p></div>'
     reconcileSelection()
-    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
+    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+safe(selectionText())+'</span>'+
       '<span class="sort-status" role="status" aria-atomic="true"></span>'+button('undo','撤销排序','undo')+
       (live&&actions.locate?button('locate','定位当前笔记','locate'):'')+
       (live?button('reset','刷新文档树','refresh'):'<em>示例数据</em>'+button('reset','重置预览','reset'))
@@ -6356,7 +7333,7 @@ function mount(root,rows,actions={}){
         $(home)?.focus({preventScroll:true})
       }
     }
-    size()
+    if(change!=='query')size()
     if(prior!==s.hidden)slidePage(prior,s.hidden)
     resume()
   }
@@ -6515,6 +7492,44 @@ function mount(root,rows,actions={}){
     if(directory)restore(switched)
     save()
   }
+  // Pointer capture on the label can retarget the eventual click.
+  function titleGesture(e,target,id){
+    const native=actions.native,item=find(id)
+    if(!native||marking||!item||!visible(id))return false
+    const book=item.kind==='book',cfg=native.config()
+    const mode=openGesture(e,cfg.openFilesUseCurrentTab)
+    if(mode&&(!book||native.rootEnabled(id))){
+      e.preventDefault()
+      e.stopPropagation()
+      titleGate.cancel()
+      actions.open(id,undefined,mode)
+      return true
+    }
+    if(e.button||!e.detail||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return false
+    const hit=root.ownerDocument.elementFromPoint(e.clientX,e.clientY)
+    const icon=hit?.closest?.('.tree-icon,.sy-image,.sy-emoji')
+    if(!icon||!target.contains(icon))return false
+    e.stopPropagation()
+    titleGate.cancel()
+    const toggle=target.closest('.row')?.querySelector('[data-act=toggle]')
+    const choice=iconChoice(item.kind,cfg.docIconClickMode,toggle||item.hasSubDocs)
+    if(choice==='change'){
+      native.changeIcon(item,icon.getBoundingClientRect(),()=>!disposed&&root.isConnected&&find(id)===item)
+    }else if(choice==='open')chooseTitle(id,target.dataset.act,'open',1)
+    else if(query&&item.kind==='note'&&rows.some(r=>r.parentId===id&&r.kind==='note')){
+      actions.cancelPending?.()
+      s.expanded.add(id)
+      reveal(id,false,true)
+      noteList.querySelector('.label[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'})
+    }else if(toggle)chooseTitle(id,target.dataset.act,item.kind==='folder'?'toggleFolder':'toggle',1)
+    else chooseTitle(id,target.dataset.act,item.kind==='folder'?'browse':'folders',1)
+    return true
+  }
+  function middle(e){
+    if(e.button!==1||disposed||saving)return
+    const target=e.target.closest('.label')
+    if(target&&root.contains(target)&&!target.closest('[inert],[hidden]'))titleGesture(e,target,target.dataset.id)
+  }
   let lastTurn
   function guardTurn(e){
     if(e.button===0&&pageTail(lastTurn,e)){
@@ -6537,6 +7552,8 @@ function mount(root,rows,actions={}){
     if(!title||marking||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)titleGate.cancel()
     if(marking&&['add','more','native-sort','undo'].includes(act))return
     if(saving&&['mode','dir','note'].includes(act))return
+    if(title&&titleGesture(e,target,id))return
+    if(act==='open-book'){e.stopPropagation();actions.native?.openBook(id);return}
     if(act==='note'&&e.detail===1&&!marking&&!searching&&!fixedIds.has(id)){
       target.focus({preventScroll:true})
     }
@@ -6549,6 +7566,7 @@ function mount(root,rows,actions={}){
       return
     }
     if(act==='leave-mode'){mode('exit');return}
+    if(act==='pin-layout'){e.stopPropagation();actions.native?.fixedLayout();return}
     if(act==='toggle-pins'){
       pinsCollapsed=!pinsCollapsed
       drawPins()
@@ -6625,10 +7643,10 @@ function mount(root,rows,actions={}){
     if(actions.commands&&['dir','note'].includes(act)&&find(id)?.kind!=='book'&&
        (e.metaKey||e.ctrlKey||e.shiftKey)){
       const list=target.closest('.scroll')
-      const ids=[...list.querySelectorAll('.label')].map(n=>n.dataset.id).filter(k=>find(k)?.kind!=='book')
+      const ids=visibleIds.get(list).filter(k=>find(k)?.kind!=='book')
       anchor=extendSelection(selected,ids,id,anchor,e.shiftKey,single)
       single=false
-      draw()
+      draw('selection')
       return
     }
     if(title){
@@ -6643,7 +7661,8 @@ function mount(root,rows,actions={}){
         jump(id)
         return
       }
-      const args={kind:item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
+      const rootDoc=item.kind==='book'&&actions.native?.rootEnabled(id)&&browseMode==='normal'&&!marking
+      const args={kind:rootDoc?'folder':item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
       const choice=titleAction(args)
       if(choice==='delay'){
         // Change the modifier-click anchor now. Only opening/toggling waits.
@@ -6651,8 +7670,8 @@ function mount(root,rows,actions={}){
         anchor=beginTitle(selected,id)
         single=true
         if(hadSelection){
-          root.querySelectorAll('.row.picked').forEach(row=>row.classList.remove('picked'))
-          $('footer .crumb').textContent=path(s.dir)
+          paintPicked()
+          selectionCount()
         }
         const hidden=s.hidden,dir=s.dir,expanded=s.expanded.has(id)
         const valid=()=>!disposed&&root.isConnected&&!gesturing()&&!marking&&!selected.size&&anchor===id&&visible(id)&&
@@ -6806,10 +7825,24 @@ function mount(root,rows,actions={}){
       }else drop(plan,cached)
     }
   }
+  if(live&&actions.native)bindTreeDrop(root,{
+    api:actions.native,signal:inputLife.signal,rows:()=>rows,notify:actions.notify,
+    eligible:id=>!disposed&&!marking&&!saving&&!gesturing()&&visibleRoot()&&visible(id)&&
+      !fixedIds.has(id)&&!actions.waitingForTree?.()&&!query&&
+      (find(id)?.kind!=='note'||prefs.options.sort==='native'&&Array.isArray(pins)),
+    submit(plan,cached,current){
+      // A tab need not be visible in the current pane. The normal hierarchy
+      // writer re-reads its path and the full target scope before any write.
+      if(!current())return
+      titleGate.cancel()
+      actions.move(plan,rows,cached,{root,current,navigationRevision:revision})
+    }
+  })
   function cancelKey(e){if(e.key==='Escape')titleGate.cancel()}
   root.addEventListener('pointerdown',guardTurn,true)
   root.addEventListener('click',guardTurn,true)
   root.addEventListener('keydown',cancelKey,true)
+  root.addEventListener('mousedown',middle)
   root.addEventListener('click',click)
   if(old.hidden==='right')actions.cancelPending?.()
   if(live&&prefs.options.auto&&hasSavedScroll(prefs,s.dir,s.hidden)){
@@ -6978,6 +8011,7 @@ function mount(root,rows,actions={}){
     root.removeEventListener('pointerdown',guardTurn,true)
     root.removeEventListener('click',guardTurn,true)
     root.removeEventListener('keydown',cancelKey,true)
+    root.removeEventListener('mousedown',middle)
     root.removeEventListener('click',click)
     if(live)root.removeAttribute('data-purple-selection')
     root.replaceChildren()
@@ -6987,8 +8021,13 @@ function mount(root,rows,actions={}){
   dispose.engaged=gesturing
   dispose.paintLooks=paintLooks
   dispose.paintMarks=paintMarks
+  dispose.drawClosed=drawClosed
   dispose.repaint=draw
-  dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
+  dispose.pins=items=>{
+    if(JSON.stringify(items)===JSON.stringify(pins)){syncPinLayout();return}
+    pins=items
+    drawPins()
+  }
   dispose.reveal=reveal
   dispose.currentItem=()=>!browsing&&find(s.open)?.kind==='note'?s.open:s.dir
   dispose.update=update
@@ -7410,7 +8449,8 @@ const {describeTarget,createFolderService,instantMarker}=modules["folders.js"]
 const {appearanceStore}=modules["appearance.js"]
 const {mount}=modules["view.js"]
 const {watchRemovalConfirmation,treeMenuItems,showTreeMenu,navigatorMenuLabel,navigatorSymbol,addNavigatorMenu}=modules["native-menu.js"]
-const {Plugin,Menu,Dialog,Constants,fetchSyncPost,openTab,openDocTreeMenu,showMessage,getActiveEditor,confirm:nativeConfirm}=require('siyuan')
+const {nativeActions,createNativeLocate}=modules["native-actions.js"]
+const {getModelByDockType,getAllModels,getAllEditor,getAllTabs,openEmoji,Plugin,Menu,Dialog,Constants,fetchSyncPost,openTab,openDocTreeMenu,showMessage,getActiveEditor,confirm:nativeConfirm}=require('siyuan')
 
 async function request(url,body){
   const response=await fetchSyncPost(url,body,undefined,false)
@@ -7422,6 +8462,8 @@ async function request(url,body){
   return response.data
 }
 
+// Share SiYuan's setting. Never submit a snapshot of the rest of fileTree.
+
 function setupFolderActions(plugin,scope){
   let active=true,delayed,organizing=false
   const pendingViews=new Set()
@@ -7429,10 +8471,11 @@ function setupFolderActions(plugin,scope){
   let menuEpoch=0
   const token=plugin.store.token
   const editable=origin=>active&&plugin.store.editable(origin)
+  let native
   const notebook=notebookAction({Dialog,request,token,maxTitle:Constants?.SIZE_TITLE,
-    canWrite:origin=>!organizing&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
+    canWrite:origin=>!organizing&&!native?.busy()&&editable(origin)&&orderReady()&&!marker.busy()&&!ui.occupied()&&!look.occupied(),
     refresh:books=>{bindWorkspace(books);refreshAfterWrite()},notify:text=>showMessage(text,4200)})
-  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing
+  const canWrite=origin=>editable(origin)&&!notebook.occupied()&&!organizing&&!native?.busy()
   const layout=plugin.placements
   const history=createMoveHistory()
   const host=createHost(request,null,history,undefined,bindWorkspace,layout)
@@ -7458,9 +8501,9 @@ function setupFolderActions(plugin,scope){
   function refreshAfterWrite(id,kind,confirmedIds=[]){
     if(!active)return
     for(const fn of listeners)fn(id,kind,confirmedIds)
-    // A verified placement has no pending native attribute write. Keep the
-    // immediate refresh, and leave any earlier creation's delayed read intact.
-    if(confirmedIds.length)return
+    // Neither verified operation needs a delayed tree read. Do not cancel
+    // one that belongs to an earlier creation.
+    if(confirmedIds.length||kind==='pins')return
     clearTimeout(delayed)
     delayed=setTimeout(()=>listeners.forEach(fn=>fn()),1600)
   }
@@ -7483,6 +8526,11 @@ function setupFolderActions(plugin,scope){
     painters.forEach(fn=>fn(external))
     if(!external)refreshAfterWrite()
   },request)
+  native=nativeActions({editors:getAllEditor,tabs:getAllTabs,children:host.readChildren,confirm:ui.confirmMove,
+    model:getModelByDockType,models:getAllModels,emoji:openEmoji,request,token,
+    ready:origin=>!organizing&&editable(origin)&&!notebook.occupied()&&!marker.busy()&&orderReady()&&!ui.occupied()&&!look.occupied(),
+    notify:msg=>{if(active)showMessage(escapeNavMessage(msg),4000)},refresh:refreshAfterWrite,
+    refreshPins:()=>refreshAfterWrite(undefined,'pins'),create:notebook.open})
   // A browser may start with no workspace path and no notebooks, even
   // closed ones. Bind once, to the same full list used on the next start.
   function bindWorkspace(books){
@@ -7581,12 +8629,13 @@ function setupFolderActions(plugin,scope){
   return {
     treeMenu:typeof openDocTreeMenu==='function'?treeMenu:null,
     bindWorkspace,pendingViews,shortcuts,isMarked:marker.isMarked,markOne:marker.markOne,look,painters,commands:ui.commands,move:ui.move,undo:ui.undo,listeners,sortListeners,moves,
-    modeMenu:popupMenu,
+    modeMenu:popupMenu,native,
     notebookMenu(x,y){
       if(!available()||!orderReady()||ui.occupied()||look.occupied()){
         showMessage('当前只读或正在处理其他操作，无法新建笔记本。')
         return
       }
+      if(native.panel(x,y))return
       popupMenu([{icon:'iconNewNoteBook',label:'新建笔记本',click:notebook.open}],x,y)
     },
     menu(items,x,y){
@@ -7616,7 +8665,12 @@ function attachDock(plugin,element){
   root.className='two-nav-panel live'
   root.setAttribute('aria-label','Two Navigator')
   element.replaceChildren(root)
-  const host=createHost(request,(id,action)=>openTab({app:plugin.app,doc:action?{id,action}:{id}}),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
+  // Each queued open carries either SiYuan's new-document actions or a one-off tab gesture.
+  const host=createHost(request,(id,action)=>openTab({
+    app:plugin.app,doc:Array.isArray(action)?{id,action}:{id},
+    ...(action==='keep'?{removeCurrentTab:false}:
+      action==='right'||action==='bottom'?{position:action}:{})
+  }),null,undefined,plugin.folderActions.bindWorkspace,plugin.placements)
   const opener=serialOpener(host.openDocument,()=>{
     showMessage('打开文档失败，请刷新目录后重试。',4500,'error')
   })
@@ -7627,7 +8681,8 @@ function attachDock(plugin,element){
     focusRoot:element.ownerDocument,
     editor:getActiveEditor,
     ready:()=>visible&&!!view&&!disposed,
-    enabled:()=>plugin.prefs.options.auto&&!folders.moves.status().pending,
+    enabled:()=>!folders.moves.status().pending,
+    followOpenedFile:()=>plugin.prefs.options.auto,
     reveal(id,auto){
       if(!view?.reveal(id,auto))return false
       pending=null
@@ -7657,11 +8712,13 @@ function attachDock(plugin,element){
   }
   // The host can change default icons without changing a single tree row.
   // Check the four scalar inputs only. No storage requests or sort invalidation.
-  let iconKey=iconSettings(window.siyuan),iconTimer
+  const displayKey=()=>JSON.stringify([iconSettings(window.siyuan),folders.native.config().fixedPinnedDocs,
+    folders.native.config().showLockedNotebooks])
+  let iconKey=displayKey(),iconTimer
   function syncIcons(){
     clearTimeout(iconTimer)
     if(disposed||!visible||!view)return
-    const next=iconSettings(window.siyuan)
+    const next=displayKey()
     if(next===iconKey)return
     if(folders.moves.status().pending||view.engaged?.()){
       iconTimer=setTimeout(syncIcons,350)
@@ -7707,13 +8764,13 @@ function attachDock(plugin,element){
     }
     if(!view){
       const currentBook=getActiveEditor?.()?.protyle?.notebookId
-      view=mount(root,rows,{live:true,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
+      view=mount(root,rows,{live:true,native:folders.native,currentBook,shortcuts:folders.shortcuts,style:folders.look.style,iconSource:folders.look.iconSource,iconColors:folders.look.iconColors,isMarked:folders.isMarked,markOne:folders.markOne,notify:message=>showMessage(escapeNavMessage(message),4000),commands:folders.commands,treeMenu:folders.treeMenu,menu:folders.menu,modeMenu:folders.modeMenu,notebookMenu:folders.notebookMenu,move:folders.move,undo:folders.undo,waitingForTree:()=>awaitingTree,
         parentTitleMode:()=>window.siyuan.config.fileTree?.parentDocTitleClickMode??0,
         prefs:plugin.prefs,autoChanged:locator.reset,locate:locator.manual,resumeLocation:locator.sync,restored:locator.restored,
         openCreated(id){
           if(!disposed&&root.isConnected)opener.open(id,undefined,[Constants.CB_GET_CONTEXT,Constants.CB_GET_OPENNEW])
         },
-        open(id,afterOpen){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen)},
+        open(id,afterOpen,mode){pending=null;locator.keepSelection(opener.cancelPending());opener.open(id,afterOpen,mode)},
         activeDocument:()=>getActiveEditor(false)?.protyle?.block?.rootID,
         cancelPending(){pending=null;locator.keepSelection(opener.cancelPending())},refresh,refreshPins})
       folders.painters.add(paintAppearance)
@@ -7732,8 +8789,22 @@ function attachDock(plugin,element){
     console.warn('[siyuan-two-navigator] 置顶读取失败',error.message)
     view?.pins(null)
   })
-  function refreshPins(){
-    if(visible&&view&&!disposed)pinReads.run(host.readPins)
+  function refreshPins(verified=false){
+    if(!visible||!view||disposed)return
+    unbind.readingPins(verified===true)
+    if(verified!==true)return pinReads.run(host.readPins)
+    // A pinned notebook root is valid without a corresponding document row.
+    // A missing ordinary row can mean a concurrent structure change.
+    pinReads.run(async signal=>{
+      try{
+        const items=await host.readPins(signal)
+        if(!signal.aborted&&items.some(p=>!p.rootDoc&&!view.find(p.id)))refresh()
+        return items
+      }catch(error){
+        if(!signal.aborted)refresh()
+        throw error
+      }
+    })
   }
   // Each dock may refresh after another dock has already released the shared
   // write block. Keep the local view passive until its own read completes.
@@ -7747,6 +8818,7 @@ function attachDock(plugin,element){
     const own=change&&change.root===root&&visible&&revision===view?.navigationRevision()
     const restoreFocus=own&&focus===root.ownerDocument.activeElement&&root.contains(focus)
     render(rows,change?!own:passiveRefresh||!!ticket)
+    view?.drawClosed?.()
     awaitingTree=false
     showStatus()
     if(own)view?.followMove(change.plan,restoreFocus)
@@ -7798,6 +8870,7 @@ function attachDock(plugin,element){
   }
   startup('正在读取思源文档树…')
   function afterWrite(id,kind,confirmedIds=[]){
+    if(kind==='pins'&&visible&&view&&lastRows&&!folders.moves.recoveryTicket())return refreshPins(true)
     const instant=confirmedIds.length>0
     if(instant||id)reads.cancel()
     if(instant&&id&&lastRows){
@@ -7872,7 +8945,7 @@ function attachDock(plugin,element){
   }
   folders.sortListeners.add(sorted)
   const unbind=bindChanges(plugin.eventBus,refresh,folders.moves.covers,{
-    refreshPins,doc:root.ownerDocument,menu:()=>window.siyuan.menus?.menu?.element,
+    refreshPins,pinSocket:folders.native.pinSocket,doc:root.ownerDocument,menu:()=>window.siyuan.menus?.menu?.element,
     find:id=>view?.find(id),dynamicBook:id=>dynamicBooks.has(id),followNative:plugin.prefs.followNative
   })
   const observer=new ResizeObserver(()=>{
@@ -7923,14 +8996,14 @@ module.exports=class SiYuanNavigator extends Plugin{
       if(this.stopped)return
     }
     const warn=message=>{if(!this.stopped)showMessage(message,4000)}
-    const db=this.store=createClient(this,'0.1.34',warn)
+    const db=this.store=createClient(this,'0.1.36',warn)
     const groups=['placements','folder-marks','notebook-colors','document-colors','recent','settings','settings-extra','shortcuts','tree','width','scroll','tutorial']
     const choices=workspaceChoices(window.siyuan,request,'siyuan-two-navigator',2,warn)
     await Promise.all([choices.load(),db.readAll(groups)])
     if(this.stopped){choices.dispose();return}
     choices.acceptDepth(db.get('settings').depth)
     this.placements=createPlacementStore(db,request,message=>warn(escapeNavMessage(message)))
-    this.prefs=createPreferences(scope,undefined,warn,false,choices,db)
+    this.prefs=createPreferences(scope,undefined,warn,false,choices,db,createNativeLocate(request,db))
     const armWelcome=()=>{
       this.welcomeOpen?.dispose()
       this.welcomeOpen=this.welcome.wanted()

@@ -32,7 +32,7 @@ function layoutScope(path,books){
   const first=(books||[]).map(b=>b.id).filter(id=>/^\d{14}-[a-z0-9]{7}$/.test(id)).sort()[0]
   return first?'book-'+first:null
 }
-function createPreferences(workspace,io,notify,preview=false,choices,db){
+function createPreferences(workspace,io,notify,preview=false,choices,db,nativeLocate){
   // Only the standalone preview and explicitly injected adapters use a key.
   const keyFor=workspace=>preview?'two-nav-horizontal-v3':io&&'layout/'+encodeURIComponent(workspace)
   let key=keyFor(workspace),raw,warned=false,dialog
@@ -51,7 +51,13 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     if(saved)raw=JSON.parse(saved)
     else if(preview)raw={layout:JSON.parse(io.getItem('two-nav-horizontal-v2')||'{}')}
   }catch{}
-  const initialOptions=optionsFor(raw?.options)
+  function currentOptions(value){
+    const options=optionsFor(value)
+    // A legacy local value is only a fallback on hosts without the native field.
+    if(!nativeLocate)return options
+    return {...options,get auto(){return nativeLocate.read()??options.auto}}
+  }
+  const initialOptions=currentOptions(raw?.options)
   if(!preview)initialOptions.sort=optionsFor({sort:raw?.options?.displaySort}).sort
   const listeners=new Set()
   const store={
@@ -125,7 +131,19 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       const sort=box.querySelector('select[name=sort]')??box.querySelector('select'),checks=[...box.querySelectorAll('input[type="checkbox"]')]
       const markStyle=box.querySelector('select[name=markStyle]')
       const replay=checks.find(input=>input.name==='replayWelcome')
-      const inputs=checks.filter(input=>input!==replay)
+      const auto=nativeLocate&&checks.find(input=>input.name==='auto')
+      const inputs=checks.filter(input=>input!==replay&&input!==auto)
+      const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
+      let openedAuto
+      function refreshAuto(){
+        if(!auto||dialog!==box||save.disabled)return
+        if(typeof openedAuto==='boolean'&&auto.checked!==openedAuto)return
+        openedAuto=nativeLocate.read()
+        auto.disabled=typeof openedAuto!=='boolean'
+        auto.checked=openedAuto===true
+      }
+      refreshAuto()
+      if(auto)window.addEventListener('focus',refreshAuto)
       if(depth)depth.value=String(choices.depth)
       const view=bindSettings(box,depth)
       let resetDensity=false
@@ -135,7 +153,6 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         for(const input of inputs)input.checked=opts[input.name]
       }
       fill(store.options)
-      const [reset,cancel,save]=box.querySelectorAll('.two-nav-actions button')
       // This one-shot action belongs to this workspace, never to settings.json.
       let prior=db?.get('tutorial'),proposal
       if(replay)replay.checked=!!prior.request
@@ -147,7 +164,11 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         }
       }
       if(replay)db.listeners.add(refreshReplay)
-      const detach=()=>{if(replay)db.listeners.delete(refreshReplay)}
+      const detach=()=>{
+        if(replay)db.listeners.delete(refreshReplay)
+        if(auto)window.removeEventListener('focus',refreshAuto)
+      }
+      box.onclose=()=>{detach();box.remove()}
       async function saveReplay(){
         // An earlier timed-out request may have reached disk while the user
         // unchecked the box. Cancel only our own request in that case.
@@ -167,6 +188,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       reset.onclick=()=>{
         resetDensity=true
         fill(optionsFor())
+        if(auto){auto.checked=openedAuto===true;refreshAuto()}
         if(depth){depth.value=String(choices.defaultDepth);depth.oninput()}
         if(replay)replay.checked=false
       }
@@ -180,17 +202,30 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
       }
       box.oncancel=event=>{if(save.disabled)event.preventDefault()}
       const controls=[...view.buttons,...checks,depth,sort,markStyle,save,reset,cancel].filter(Boolean)
-      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open)
+      if(depth&&store.organize)bindOrganizer(box,depth,controls,store.organize,()=>!closed&&dialog===box&&box.open,refreshAuto)
       save.onclick=async()=>{
         if(save.disabled||dialog!==box)return
+        // Other settings may finish saving after a disconnect or switch.
+        const autoOrigin=auto?db.token():undefined
         const value={sort:sort?.value,markStyle:markStyle?.value??store.options.markStyle,density:resetDensity?'standard':store.options.density}
         for(const input of inputs)value[input.name]=input.checked
         for(const el of controls)el.disabled=true
         try{
           const ok=await store.apply(value,resetDensity?'reset':undefined,undefined,origin)
           if(ok===false||dialog!==box||!box.isConnected)return
+          if(replay)resetDensity=false
+          if(auto&&typeof openedAuto==='boolean'&&auto.checked!==openedAuto){
+            try{
+              await nativeLocate.save(auto.checked,autoOrigin)
+              openedAuto=auto.checked
+            }catch{
+              if(!closed&&dialog===box&&box.isConnected)
+                notify?.('思源自动定位未确认保存，请核对思源设置。其他已保存的选项不受影响。')
+              return
+            }
+            if(dialog!==box||!box.isConnected)return
+          }
           if(replay){
-            resetDensity=false
             if(!await saveReplay()||dialog!==box||!box.isConnected)return
             if(proposal&&replay.checked&&db.get('tutorial').request===proposal.request&&store.onReplaySaved?.(box)){
               detach()
@@ -202,6 +237,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
         }finally{
           if(dialog===box){
             for(const el of controls)el.disabled=false
+            refreshAuto()
             // Disabling the focused button can leave Esc outside the still-open dialog.
             if(box.open&&box.isConnected&&document.activeElement===document.body){
               cancel.focus({preventScroll:true})
@@ -209,11 +245,10 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
           }
         }
       }
-      box.onclose=()=>{detach();box.remove()}
       document.body.append(box)
       box.showModal()
     },
-    dispose(){choices?.dispose();dialog?.remove();listeners.clear()}
+    dispose(){choices?.dispose();dialog?.close();dialog?.remove();listeners.clear()}
   }
   const layoutKeys={tree:['dir','expanded'],width:['ratio','end','hidden'],scroll:['left','positions']}
   const memory={tree:'rememberTree',width:'rememberWidth',scroll:'rememberScroll'}
@@ -284,6 +319,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     const reset=intent==='reset',token=db.token?.()
     const normal={},extra={}
     for(const key of Object.keys(next)){
+      if(nativeLocate&&key==='auto')continue
       if(!reset&&next[key]===previous[key]&&key!==intent)continue
       const patch=extraKeys.includes(key)?extra:normal
       patch[key==='sort'?'displaySort':key]=next[key]
@@ -335,7 +371,7 @@ function createPreferences(workspace,io,notify,preview=false,choices,db){
     const prev=store.options
     const settings=g==='settings'?values:db.get('settings')
     const extra=g==='settings-extra'?values:db.get('settings-extra')
-    store.options=optionsFor({...combined(settings,extra),sort:settings?.displaySort})
+    store.options=currentOptions({...combined(settings,extra),sort:settings?.displaySort})
     refreshing=true
     try{
       if(g==='settings'){
@@ -359,7 +395,7 @@ function sortOptions(){
 module.exports={navigatorSorts,sortOptions,layoutScope,optionsFor,layoutFor,createPreferences}
 
 // This action is independent of the general settings Save / Reset buttons.
-function bindOrganizer(box,depth,controls,organize,live){
+function bindOrganizer(box,depth,controls,organize,live,refreshAuto){
   const button=box.querySelector('[data-arrange]'),status=box.querySelector('.np-summary')
   const prompt=box.querySelector('.np-confirm'),rule=prompt.querySelector('[data-rule]')
   const back=prompt.querySelector('[data-back]'),confirm=prompt.querySelector('[data-confirm]')
@@ -407,6 +443,7 @@ function bindOrganizer(box,depth,controls,organize,live){
     finally{
       if(live()){
         for(const el of controls)el.disabled=false
+        refreshAuto()
         if(document.activeElement===document.body)button.focus({preventScroll:true})
       }
     }

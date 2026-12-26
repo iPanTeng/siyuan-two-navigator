@@ -714,7 +714,47 @@ function removalAudit(bus,request,report,watch,onReconciled){
     }
   }
 }
-function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,menu,find,followNative,dynamicBook}={}){
+// SiYuan 3.9.1 sends pin changes to its file tree, outside ws-main.
+// Only observe the host's socket. Read the authoritative list via getPinnedDocs.
+function watchFilePins(current,changed){
+  let socket,retry
+  function opened(){
+    if(socket===current())changed()
+  }
+  function message({data}){
+    if(typeof data!=='string'||!data.includes('pinnedDocsChanged')||socket!==current())return
+    let detail
+    try{detail=JSON.parse(data)}catch{return}
+    if(detail?.cmd==='pinnedDocsChanged')changed()
+  }
+  function detach(){
+    clearTimeout(retry)
+    socket?.removeEventListener('message',message)
+    socket?.removeEventListener('open',opened)
+    socket?.removeEventListener('close',closed)
+    socket=undefined
+  }
+  function closed(){
+    detach()
+    // The file tree reconnects independently of ws-main.
+    retry=setTimeout(sync,1000)
+  }
+  function sync(reading=false){
+    const next=current()
+    if(next===socket)return
+    detach()
+    if(typeof next?.addEventListener!=='function'||typeof next.removeEventListener!=='function')return
+    if(next.readyState>1){retry=setTimeout(sync,1000);return}
+    socket=next
+    socket.addEventListener('message',message)
+    socket.addEventListener('open',opened)
+    socket.addEventListener('close',closed)
+    if(!reading&&socket.readyState===1)changed()
+  }
+  sync(true)
+  return {sync,detach}
+}
+function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,pinSocket,doc,menu,find,followNative,dynamicBook}={}){
   const changes=new Set(['create','createdailynote','heading2doc','li2doc','notebookIconChanged','boxDocFeatureChanged','rename','removeDoc','removeDocs','moveDoc','moveDocs',
     'move','reloadFiletree','createnotebook','renamenotebook','reloadNotebookInfo','mount','closeBox',
     'removeBox','syncMergeResult','filetreeSortChanged','docSortModeChanged','notebookSortChanged','docsImported'])
@@ -729,13 +769,15 @@ function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,
     timer=setTimeout(()=>{fast=false;timer=undefined;refresh()},now?24:400)
   }
   const onChange=()=>schedule()
+  const pinChanged=()=>{
+    clearTimeout(pinTimer)
+    pinTimer=setTimeout(refreshPins,60)
+  }
+  const pins=pinSocket&&watchFilePins(pinSocket,pinChanged)
   function ws({detail}){
+    if(detail?.cmd==='backgroundtask'||detail?.cmd==='reloadFiletree')pins?.sync()
     if(detail?.cmd==='filetreeSortChanged'&&coveredSort(detail.data))return
-    if(detail?.cmd==='pinnedDocsChanged'){
-      clearTimeout(pinTimer)
-      pinTimer=setTimeout(refreshPins,60)
-      return
-    }
+    if(detail?.cmd==='pinnedDocsChanged')return pinChanged()
     if(changes.has(detail?.cmd)||treeMetadataChanged(detail||{},find,dynamicBook))schedule(urgent.has(detail?.cmd))
     else if(detail?.cmd==='databaseIndexCommit'&&!timer){
       clearTimeout(indexTimer)
@@ -768,10 +810,23 @@ function bindChanges(bus,refresh,coveredSort=()=>false,{refreshPins=refresh,doc,
   doc?.addEventListener('click',menuClick,true)
   const listeners=[['ws-main',ws],['opened-notebook',onChange],['closed-notebook',onChange],['sync-end',onChange]]
   listeners.forEach(([key,fn])=>bus.on(key,fn))
-  return ()=>{doc?.removeEventListener('click',menuClick,true);clearTimeout(timer);clearTimeout(indexTimer);clearTimeout(sortTimer);clearTimeout(pinTimer);clearTimeout(pinLate);listeners.forEach(([key,fn])=>bus.off(key,fn))}
+  const stop=()=>{
+    pins?.detach()
+    doc?.removeEventListener('click',menuClick,true)
+    clearTimeout(timer);clearTimeout(indexTimer);clearTimeout(sortTimer);clearTimeout(pinTimer);clearTimeout(pinLate)
+    listeners.forEach(([key,fn])=>bus.off(key,fn))
+  }
+  // An immediate verified read covers prior notifications, not subsequent ones.
+  // Keep the menu's late read in case its write hasn't finished yet.
+  stop.readingPins=verified=>{
+    if(verified)clearTimeout(pinTimer)
+    pins?.sync(true)
+  }
+  return stop
 }
 // Editor events can belong to a background tab. Treat them as signals only.
 function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
+  followOpenedFile=()=>true,
   frame=requestAnimationFrame,cancel=cancelAnimationFrame}){
   let stopped=false,ticket=null,last,ignore,waitingForEditor
   // The dock can hold focus. SiYuan's non-strict lookup then resolves the
@@ -822,6 +877,9 @@ function bindLocator(bus,{editor,enabled,ready,reveal,notify,focusRoot,
       const echo=ignore
       ignore=null
       if(id===echo?.id&&Date.now()<echo.until){last=id;return}
+      // Remember switches while following is off, so switching back after
+      // re-enabling it isn't mistaken for a repeat focus on the same note.
+      if(!followOpenedFile()){last=id;return}
       // If the tree is still catching up, retry only on the next host signal.
       if(reveal(id,true))last=id
     })

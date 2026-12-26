@@ -1,5 +1,7 @@
+const {openGesture,iconChoice}=require('./native-actions')
 const {planHierarchy}=require('./hierarchy')
 const {keySelection}=require('./hotkeys')
+const {bindTreeDrop}=require('./tree-drop')
 const {bindRowDrag}=require('./drag')
 const {navigatorSorts,layoutFor,createPreferences,sortOptions}=require('./preferences')
 const {moveIndex}=require('./moves')
@@ -382,7 +384,22 @@ function mount(root,rows,actions={}){
       (plan.kind!=='note'||!query&&prefs.options.sort==='native')&&canDrop(plan,pins,fixedIds,visible)
     if(current())actions.move(plan,rows,cached,{root,current,navigationRevision:revision})
   }
-  const drag=actions.move?bindRowDrag(root,()=>actions.waitingForTree?.()?null:rows,selected,drop,resume):null
+  const drag=actions.move?bindRowDrag(root,()=>actions.waitingForTree?.()?null:rows,selected,drop,resume,undefined,
+    actions.native&&{
+      books:()=>actions.native.config().sort===6,
+      heading:(target,snapshot,commit)=>{
+        const current=()=>!disposed&&visibleRoot()&&!marking&&!saving&&rows===snapshot&&
+          !actions.waitingForTree?.()&&target.ids.every(visible)
+        return actions.native.heading(target,snapshot,current,commit)
+      },
+      pins:()=>!query&&Array.isArray(pins)&&!pinsPending,
+      arrange:(op,snapshot)=>{
+        const current=()=>!disposed&&visibleRoot()&&!marking&&!saving&&snapshot===rows&&
+          (op.kind==='books'||Array.isArray(pins)&&!pinsPending&&!query&&op.ids.every(id=>find(id)?.kind==='note'))&&
+          !actions.waitingForTree?.()&&op.ids.every(visible)
+        if(current())actions.native.arrange(op,current)
+      }
+    }):null
   let sorting={}
   let anchor=null,single=false
   const prefs=actions.prefs||createPreferences('',undefined,undefined,true)
@@ -467,7 +484,7 @@ function mount(root,rows,actions={}){
     query=input.value.normalize('NFKC').trim()
     anchor=null
     selected.clear()
-    draw()
+    draw('query')
     noteList.scrollTop=query?0:positions.get(s.dir)||0
   }
   input.onkeydown=e=>{
@@ -598,8 +615,19 @@ function mount(root,rows,actions={}){
     reconcileSelection()
     if(focus&&visible(focus)&&doc.activeElement===doc.body)
       noteList.querySelector('.label[data-id="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true})
+    selectionCount()
+  }
+  function selectionText(){
+    return selected.size?'已选 '+selected.size+' 项':path(s.dir)
+  }
+  function selectionCount(){
     const crumb=$('footer .crumb')
-    if(crumb)crumb.textContent=selected.size?'已选 '+selected.size+' 项':path(s.dir)
+    if(crumb)crumb.textContent=selectionText()
+  }
+  function paintPicked(container=root){
+    const selector=selected.size?'.row > .label':'.row.picked > .label'
+    for(const label of container.querySelectorAll(selector))
+      label.parentElement.classList.toggle('picked',selected.has(label.dataset.id))
   }
   function drawRow(r,isDir){
     const on=r.id===(isDir?s.dir:s.open)
@@ -661,18 +689,19 @@ function mount(root,rows,actions={}){
     }
   }
   const visibleIds=new Map()
-  function visible(id){
+  function visible(id){return inPane(id,visibleIds)}
+  function inPane(id,lists){
     const right=find(id)?.kind==='note'
-    return !disposed&&root.isConnected&&shownPage(s.hidden,right?'right':'left')&&!!visibleIds.get(right?noteList:navList)?.includes(id)
+    if(disposed||!root.isConnected||!shownPage(s.hidden,right?'right':'left'))return false
+    const ids=lists.get(right?noteList:navList)
+    return ids instanceof Set?ids.has(id):!!ids?.includes(id)
   }
-  function reconcileSelection(){
+  function reconcileSelection(repaint=false){
     const size=selected.size
-    anchor=trimSelection(selected,anchor,visible)
-    if(size!==selected.size){
-      for(const el of root.querySelectorAll('.row.picked')){
-        if(!selected.has(el.querySelector('.label')?.dataset.id))el.classList.remove('picked')
-      }
-    }
+    // Keep the display arrays ordered. Only a batch needs a membership index.
+    const byPane=size>1?new Map([...visibleIds].map(([list,ids])=>[list,new Set(ids)])):visibleIds
+    anchor=trimSelection(selected,anchor,id=>inPane(id,byPane))
+    if(repaint||size!==selected.size)paintPicked()
   }
   function drawNotes(items){
     if(!live||items.length<500)return items.map(r=>drawRow(r,false)).join('')
@@ -687,25 +716,60 @@ function mount(root,rows,actions={}){
     }
     return html
   }
+  let closedExpanded=false
+  function drawClosed(){
+    if(!actions.native||disposed)return
+    const {closed,locked}=actions.native.closed()
+    const row=b=>'<button class="closed-book" data-act="open-book" data-id="'+safe(b.id)+'">'+
+      (b.encrypted?'解锁　':'打开　')+safe(b.name)+'</button>'
+    navList.querySelectorAll('.closed-books,.closed-book').forEach(el=>el.remove())
+    if(marking)return
+    if(locked.length)navList.insertAdjacentHTML('beforeend',locked.map(row).join(''))
+    if(closed.length){
+      navList.insertAdjacentHTML('beforeend','<details class="closed-books"'+(closedExpanded?' open':'')+
+        '><summary>已关闭的笔记本　'+closed.length+'</summary>'+closed.map(row).join('')+'</details>')
+      const group=navList.querySelector('.closed-books')
+      group.ontoggle=()=>{if(group.isConnected)closedExpanded=group.open}
+    }
+  }
+  function syncPinLayout(){
+    const button=noteList.querySelector('[data-act=pin-layout]')
+    if(!button)return
+    const sticky=actions.native.config().fixedPinnedDocs!==false
+    if(button.getAttribute('aria-pressed')===String(sticky))return
+    if(drag?.engaged()){pinsPending=true;return}
+    button.closest('.pinned-area').classList.toggle('pinned-sticky',sticky)
+    button.title=sticky?'取消固定置顶区域':'固定置顶区域'
+    button.setAttribute('aria-pressed',String(sticky))
+    button.innerHTML=svg(sticky?'collapse':'expand')
+  }
   function drawList(list,items,nav){
     if(!nav){
+      if(actions.native)$('.list header .pin-empty')?.remove()
       fixedIds=new Set()
       list.classList.toggle('pins-unavailable',pins==null)
     }
     if(!nav&&live&&!query){
       const {fixed,rest}=partitionNotes(items,pins?.length?visiblePins(pins,find):[])
       if(fixed.length){
-        list.innerHTML='<button class="fixed-heading" data-act="toggle-pins" aria-expanded="'+!pinsCollapsed+'">已固定'+svg('arrow')+'</button>'+
-          (pinsCollapsed?'':fixed.map(r=>'<div class="fixed-row">'+drawRow(r,false)+'</div>').join(''))+
+        const roots=new Set(pins.map(p=>p.id))
+        const layout=actions.native?'<button data-act="pin-layout"></button>':''
+        list.innerHTML='<div class="pinned-area"><div class="pin-bar">'+
+          '<button class="fixed-heading" data-act="toggle-pins" aria-expanded="'+!pinsCollapsed+'">已固定' +svg('arrow')+'</button>'+layout+'</div>'+
+          (pinsCollapsed?'':fixed.map(r=>'<div class="fixed-row"'+(roots.has(r.id)?' data-pinned="'+safe(r.id)+'"':'')+'>'+drawRow(r,false)+'</div>').join(''))+'</div>'+
           (rest.length?'<div class="files-heading">文件</div>'+drawNotes(rest):'')
+        if(actions.native)syncPinLayout()
         fixedIds=new Set(fixed.map(r=>r.id))
         visibleIds.set(list,(pinsCollapsed?rest:fixed.concat(rest)).map(r=>r.id))
         return
       }
     }
     list.innerHTML=(nav?items.map(r=>drawRow(r,true)).join(''):drawNotes(items))||'<div class="empty">'+(nav?'暂无打开的笔记本':query?'没有匹配的笔记':'暂无直属笔记')+'</div>'
+    if(!nav&&actions.native&&!query&&Array.isArray(pins))
+      $('.list header').insertAdjacentHTML('beforeend','<div class="pin-empty">拖到这里置顶</div>')
     if(!nav&&pins===null&&!query)list.insertAdjacentHTML('afterbegin','<button data-act="retry-pins">置顶读取失败，点击重试</button>')
     visibleIds.set(list,items.map(r=>r.id))
+    if(nav)drawClosed()
   }
   function sortStatus(state){
     sorting=state
@@ -724,11 +788,18 @@ function mount(root,rows,actions={}){
     root.toggleAttribute('data-nav-more',prefs.options.showMore)
     root.toggleAttribute('data-nav-add',prefs.options.showAdd)
   }
-  function draw(){
+  function draw(change){
     gestures.clear()
     applyQuick()
     menuRevision++
     drag?.clear()
+    if(change==='selection'){
+      stopShortcuts?.cancel()
+      reconcileSelection(true)
+      selectionCount()
+      resume()
+      return
+    }
     const focused=root.contains(document.activeElement)?document.activeElement:null
     markTools()
     drawShortcuts()
@@ -782,11 +853,13 @@ function mount(root,rows,actions={}){
         sort.value=prefs.options.sort
         sort.onchange=()=>prefs.apply({...prefs.options,sort:sort.value})
       }
-      drawList($(q+' .scroll'),items,nav)
+      // A title filter never changes the directory projection.
+      if(nav&&change==='query')paintPicked(navList)
+      else drawList($(q+' .scroll'),items,nav)
     }
     if(!live) $('article').innerHTML='<div class="cap">'+svg('doc')+ '<span title="'+safe(path(s.open))+'">'+safe(path(s.open))+'</span>'+button(s.full?'less':'more',s.full?'恢复导航和列表':'展开正文','full')+'</div><div class="body"><h2>'+safe(current.title)+'</h2><p>'+safe(current.body||(current.kind==='book'?'选择中栏笔记，查看示例正文。':'这篇示例文档还没有正文。'))+'</p></div>'
     reconcileSelection()
-    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+(selected.size?'已选 '+selected.size+' 项':safe(path(s.dir)))+'</span>'+
+    $('footer').innerHTML=button('settings','Two Navigator 设置','settings')+'<span class="crumb" title="'+safe(path(s.dir))+'">'+safe(selectionText())+'</span>'+
       '<span class="sort-status" role="status" aria-atomic="true"></span>'+button('undo','撤销排序','undo')+
       (live&&actions.locate?button('locate','定位当前笔记','locate'):'')+
       (live?button('reset','刷新文档树','refresh'):'<em>示例数据</em>'+button('reset','重置预览','reset'))
@@ -803,7 +876,7 @@ function mount(root,rows,actions={}){
         $(home)?.focus({preventScroll:true})
       }
     }
-    size()
+    if(change!=='query')size()
     if(prior!==s.hidden)slidePage(prior,s.hidden)
     resume()
   }
@@ -962,6 +1035,44 @@ function mount(root,rows,actions={}){
     if(directory)restore(switched)
     save()
   }
+  // Pointer capture on the label can retarget the eventual click.
+  function titleGesture(e,target,id){
+    const native=actions.native,item=find(id)
+    if(!native||marking||!item||!visible(id))return false
+    const book=item.kind==='book',cfg=native.config()
+    const mode=openGesture(e,cfg.openFilesUseCurrentTab)
+    if(mode&&(!book||native.rootEnabled(id))){
+      e.preventDefault()
+      e.stopPropagation()
+      titleGate.cancel()
+      actions.open(id,undefined,mode)
+      return true
+    }
+    if(e.button||!e.detail||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return false
+    const hit=root.ownerDocument.elementFromPoint(e.clientX,e.clientY)
+    const icon=hit?.closest?.('.tree-icon,.sy-image,.sy-emoji')
+    if(!icon||!target.contains(icon))return false
+    e.stopPropagation()
+    titleGate.cancel()
+    const toggle=target.closest('.row')?.querySelector('[data-act=toggle]')
+    const choice=iconChoice(item.kind,cfg.docIconClickMode,toggle||item.hasSubDocs)
+    if(choice==='change'){
+      native.changeIcon(item,icon.getBoundingClientRect(),()=>!disposed&&root.isConnected&&find(id)===item)
+    }else if(choice==='open')chooseTitle(id,target.dataset.act,'open',1)
+    else if(query&&item.kind==='note'&&rows.some(r=>r.parentId===id&&r.kind==='note')){
+      actions.cancelPending?.()
+      s.expanded.add(id)
+      reveal(id,false,true)
+      noteList.querySelector('.label[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'})
+    }else if(toggle)chooseTitle(id,target.dataset.act,item.kind==='folder'?'toggleFolder':'toggle',1)
+    else chooseTitle(id,target.dataset.act,item.kind==='folder'?'browse':'folders',1)
+    return true
+  }
+  function middle(e){
+    if(e.button!==1||disposed||saving)return
+    const target=e.target.closest('.label')
+    if(target&&root.contains(target)&&!target.closest('[inert],[hidden]'))titleGesture(e,target,target.dataset.id)
+  }
   let lastTurn
   function guardTurn(e){
     if(e.button===0&&pageTail(lastTurn,e)){
@@ -984,6 +1095,8 @@ function mount(root,rows,actions={}){
     if(!title||marking||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)titleGate.cancel()
     if(marking&&['add','more','native-sort','undo'].includes(act))return
     if(saving&&['mode','dir','note'].includes(act))return
+    if(title&&titleGesture(e,target,id))return
+    if(act==='open-book'){e.stopPropagation();actions.native?.openBook(id);return}
     if(act==='note'&&e.detail===1&&!marking&&!searching&&!fixedIds.has(id)){
       target.focus({preventScroll:true})
     }
@@ -996,6 +1109,7 @@ function mount(root,rows,actions={}){
       return
     }
     if(act==='leave-mode'){mode('exit');return}
+    if(act==='pin-layout'){e.stopPropagation();actions.native?.fixedLayout();return}
     if(act==='toggle-pins'){
       pinsCollapsed=!pinsCollapsed
       drawPins()
@@ -1072,10 +1186,10 @@ function mount(root,rows,actions={}){
     if(actions.commands&&['dir','note'].includes(act)&&find(id)?.kind!=='book'&&
        (e.metaKey||e.ctrlKey||e.shiftKey)){
       const list=target.closest('.scroll')
-      const ids=[...list.querySelectorAll('.label')].map(n=>n.dataset.id).filter(k=>find(k)?.kind!=='book')
+      const ids=visibleIds.get(list).filter(k=>find(k)?.kind!=='book')
       anchor=extendSelection(selected,ids,id,anchor,e.shiftKey,single)
       single=false
-      draw()
+      draw('selection')
       return
     }
     if(title){
@@ -1090,7 +1204,8 @@ function mount(root,rows,actions={}){
         jump(id)
         return
       }
-      const args={kind:item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
+      const rootDoc=item.kind==='book'&&actions.native?.rootEnabled(id)&&browseMode==='normal'&&!marking
+      const args={kind:rootDoc?'folder':item.kind,marked,children,notes:!!target.dataset.notes,folders,mode,browse:browseMode,single:!!s.hidden,keyboard:e.detail===0}
       const choice=titleAction(args)
       if(choice==='delay'){
         // Change the modifier-click anchor now. Only opening/toggling waits.
@@ -1098,8 +1213,8 @@ function mount(root,rows,actions={}){
         anchor=beginTitle(selected,id)
         single=true
         if(hadSelection){
-          root.querySelectorAll('.row.picked').forEach(row=>row.classList.remove('picked'))
-          $('footer .crumb').textContent=path(s.dir)
+          paintPicked()
+          selectionCount()
         }
         const hidden=s.hidden,dir=s.dir,expanded=s.expanded.has(id)
         const valid=()=>!disposed&&root.isConnected&&!gesturing()&&!marking&&!selected.size&&anchor===id&&visible(id)&&
@@ -1253,10 +1368,24 @@ function mount(root,rows,actions={}){
       }else drop(plan,cached)
     }
   }
+  if(live&&actions.native)bindTreeDrop(root,{
+    api:actions.native,signal:inputLife.signal,rows:()=>rows,notify:actions.notify,
+    eligible:id=>!disposed&&!marking&&!saving&&!gesturing()&&visibleRoot()&&visible(id)&&
+      !fixedIds.has(id)&&!actions.waitingForTree?.()&&!query&&
+      (find(id)?.kind!=='note'||prefs.options.sort==='native'&&Array.isArray(pins)),
+    submit(plan,cached,current){
+      // A tab need not be visible in the current pane. The normal hierarchy
+      // writer re-reads its path and the full target scope before any write.
+      if(!current())return
+      titleGate.cancel()
+      actions.move(plan,rows,cached,{root,current,navigationRevision:revision})
+    }
+  })
   function cancelKey(e){if(e.key==='Escape')titleGate.cancel()}
   root.addEventListener('pointerdown',guardTurn,true)
   root.addEventListener('click',guardTurn,true)
   root.addEventListener('keydown',cancelKey,true)
+  root.addEventListener('mousedown',middle)
   root.addEventListener('click',click)
   if(old.hidden==='right')actions.cancelPending?.()
   if(live&&prefs.options.auto&&hasSavedScroll(prefs,s.dir,s.hidden)){
@@ -1425,6 +1554,7 @@ function mount(root,rows,actions={}){
     root.removeEventListener('pointerdown',guardTurn,true)
     root.removeEventListener('click',guardTurn,true)
     root.removeEventListener('keydown',cancelKey,true)
+    root.removeEventListener('mousedown',middle)
     root.removeEventListener('click',click)
     if(live)root.removeAttribute('data-purple-selection')
     root.replaceChildren()
@@ -1434,8 +1564,13 @@ function mount(root,rows,actions={}){
   dispose.engaged=gesturing
   dispose.paintLooks=paintLooks
   dispose.paintMarks=paintMarks
+  dispose.drawClosed=drawClosed
   dispose.repaint=draw
-  dispose.pins=items=>{if(JSON.stringify(items)===JSON.stringify(pins))return;pins=items;drawPins()}
+  dispose.pins=items=>{
+    if(JSON.stringify(items)===JSON.stringify(pins)){syncPinLayout();return}
+    pins=items
+    drawPins()
+  }
   dispose.reveal=reveal
   dispose.currentItem=()=>!browsing&&find(s.open)?.kind==='note'?s.open:s.dir
   dispose.update=update
